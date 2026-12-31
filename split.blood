@@ -1,0 +1,409 @@
+/// Input contour decomposition, collinear/overlap merging, and sweep-line
+/// segment intersection splitting with adaptive snap-rounding consistency.
+namespace i_overlay
+
+@inline
+priv fn shape_counts(shape_type: ShapeType) -> (ShapeCount, ShapeCount) {
+    match shape_type {
+        .Subject => (ShapeCount.new(1i32, 0i32), ShapeCount.new(-1i32, 0i32)),
+        .Clip => (ShapeCount.new(0i32, 1i32), ShapeCount.new(0i32, -1i32)),
+    }
+}
+
+@inline
+priv fn make_segment_ab(p0: IntPoint, p1: IntPoint, direct: ShapeCount, invert: ShapeCount) -> Segment {
+    if p0 < p1 {
+        Segment { seg: XSegment.new(p0, p1), count: direct }
+    } else {
+        Segment { seg: XSegment.new(p1, p0), count: invert }
+    }
+}
+
+@inline
+priv fn make_segment_count(a: IntPoint, b: IntPoint, count: ShapeCount) -> Segment {
+    if a < b {
+        Segment { seg: XSegment.new(a, b), count }
+    } else {
+        Segment { seg: XSegment.new(b, a), count: count.invert() }
+    }
+}
+
+@inline
+priv fn keep_vertex(p0: IntPoint, p1: IntPoint, p2: IntPoint, preserve_collinear: bool) -> bool {
+    let ax: i64 = p1.x.to_i64() - p0.x.to_i64()
+    let ay: i64 = p1.y.to_i64() - p0.y.to_i64()
+    let bx: i64 = p1.x.to_i64() - p2.x.to_i64()
+    let by: i64 = p1.y.to_i64() - p2.y.to_i64()
+    if !cross_i64(ax, ay, bx, by).is_zero() {
+        return true
+    }
+    if !preserve_collinear {
+        return false
+    }
+    // Keep same-direction collinear points; always drop 180-degree spikes.
+    dot_i64(ax, ay, bx, by).signum() < 0i32
+}
+
+/// Appends non-degenerate directed segments from a closed contour into `segs`.
+/// Returns `true` if any degenerate/collinear vertex was filtered out.
+pub fn append_contour_segments(
+    mut segs: Vec<Segment>,
+    contour: [IntPoint],
+    shape_type: ShapeType,
+    preserve_collinear: bool,
+) -> bool {
+    let n: u64 = contour.len
+    if n < 2u64 {
+        return n > 0u64
+    }
+    let p0: IntPoint = contour[0u64]
+    let idx: u64 = 1u64
+    while idx < n && contour[idx] == p0 {
+        idx += 1u64
+    }
+    if idx >= n {
+        return true
+    }
+    let p1: IntPoint = contour[idx]
+    idx += 1u64
+    let filtered: bool = idx > 2u64
+    let q0: IntPoint = p0
+
+    while idx < n {
+        let p2: IntPoint = contour[idx]
+        idx += 1u64
+        if keep_vertex(p0, p1, p2, preserve_collinear) {
+            p0 = p1
+            p1 = p2
+            break
+        }
+        p1 = p2
+        filtered = true
+    }
+
+    let q1: IntPoint = p0
+    let (direct, invert) = shape_counts(shape_type)
+
+    // Process remaining points followed by closing vertices q0, q1.
+    let total_tail: u64 = (n - idx) + 2u64
+    for step in 0u64..total_tail {
+        let p2: IntPoint = if step < (n - idx) {
+            contour[idx + step]
+        } else if step == (n - idx) {
+            q0
+        } else {
+            q1
+        }
+        if !keep_vertex(p0, p1, p2, preserve_collinear) {
+            p1 = p2
+            filtered = true
+            continue
+        }
+        if p0 != p1 {
+            segs.push(make_segment_ab(p0, p1, direct, invert))
+        } else {
+            filtered = true
+        }
+        p0 = p1
+        p1 = p2
+    }
+
+    if p1 != p0 {
+        segs.push(make_segment_ab(p0, p1, direct, invert))
+    } else {
+        filtered = true
+    }
+    filtered
+}
+
+/// Sorts segments lexicographically by `(a, b)`, merges identical segments by
+/// summing winding deltas, and drops zero-weight cancellations.
+pub fn sort_and_merge_segments(mut segs: Vec<Segment>) -> bool {
+    let n: u64 = segs.len()
+    if n < 2u64 {
+        if n == 1u64 && !segs[0u64].count.is_not_empty() {
+            segs.clear()
+            return true
+        }
+        return false
+    }
+    segs.sort_unstable()
+
+    let merged: bool = false
+    let w: u64 = 0u64
+    let prev: Segment = segs[0u64]
+    for i in 1u64..n {
+        let cur: Segment = segs[i]
+        if prev.seg == cur.seg {
+            prev.count = prev.count.add(cur.count)
+            merged = true
+        } else {
+            if prev.count.is_not_empty() {
+                segs[w] = prev
+                w += 1u64
+            } else {
+                merged = true
+            }
+            prev = cur
+        }
+    }
+    if prev.count.is_not_empty() {
+        segs[w] = prev
+        w += 1u64
+    } else {
+        merged = true
+    }
+    segs.truncate(w)
+    merged
+}
+
+@derive(Copy, Eq, Default)
+priv struct SplitMark {
+    priv index: u64 = 0u64,
+    priv point: IntPoint = IntPoint.ZERO,
+}
+
+impl std.Ord for SplitMark {
+    @inline
+    fn cmp(u: Self, v: Self) -> Ordering {
+        if u.index != v.index {
+            return if u.index < v.index { .Less } else { .Greater }
+        }
+        std.Ord.cmp(u.point, v.point)
+    }
+
+    @inline
+    fn unordered(_v: Self) -> bool { false }
+}
+
+@inline
+priv fn mark_pair(
+    i: u64,
+    j: u64,
+    ei: XSegment,
+    ej: XSegment,
+    mut marks: Vec<SplitMark>,
+    snap: SnapRadius,
+) -> bool {
+    let .Some(hit) = cross_segments(ei, ej, snap) else {
+        return false
+    }
+    match hit.kind {
+        .Pure => {
+            marks.push(SplitMark { index: i, point: hit.point })
+            marks.push(SplitMark { index: j, point: hit.point })
+        }
+        .TargetEnd => {
+            marks.push(SplitMark { index: j, point: hit.point })
+        }
+        .OtherEnd => {
+            marks.push(SplitMark { index: i, point: hit.point })
+        }
+        .Overlap => {
+            let m: u8 = collinear_mask(ei, ej)
+            if m == 0u8 {
+                return false
+            }
+            if (m & 1u8) != 0u8 { marks.push(SplitMark { index: j, point: ei.a }) }
+            if (m & 2u8) != 0u8 { marks.push(SplitMark { index: j, point: ei.b }) }
+            if (m & 4u8) != 0u8 { marks.push(SplitMark { index: i, point: ej.a }) }
+            if (m & 8u8) != 0u8 { marks.push(SplitMark { index: i, point: ej.b }) }
+        }
+    }
+    hit.is_round
+}
+
+priv fn sort_points_along_seg(mut pts: Vec<IntPoint>, seg: XSegment) {
+    let m: u64 = pts.len()
+    if m <= 1u64 {
+        return
+    }
+    let dx: i64 = seg.b.x.to_i64() - seg.a.x.to_i64()
+    let dy: i64 = seg.b.y.to_i64() - seg.a.y.to_i64()
+    let ax: i64 = seg.a.x.to_i64()
+    let ay: i64 = seg.a.y.to_i64()
+    pts.sort_unstable_by { p0, p1 =>
+        let d0: I128 = dot_i64(p0.x.to_i64() - ax, p0.y.to_i64() - ay, dx, dy)
+        let d1: I128 = dot_i64(p1.x.to_i64() - ax, p1.y.to_i64() - ay, dx, dy)
+        let c: Ordering = std.Ord.cmp(d0, d1)
+        if c != .Equal { c } else { std.Ord.cmp(p0, p1) }
+    }
+}
+
+priv fn apply_marks(mut segs: Vec<Segment>, mut marks: Vec<SplitMark>) {
+    marks.sort_unstable()
+    marks.dedup()
+    let mn: u64 = marks.len()
+    segs.reserve(mn)
+
+    let sub_pts: Vec<IntPoint> = Vec.with_capacity<IntPoint>(16u64)
+    let i: u64 = 0u64
+    while i < mn {
+        let seg_idx: u64 = marks[i].index
+        let s0: Segment = segs[seg_idx]
+        let xseg: XSegment = s0.seg
+        let cnt: ShapeCount = s0.count
+
+        sub_pts.clear()
+        while i < mn && marks[i].index == seg_idx {
+            let mp: IntPoint = marks[i].point
+            if mp != xseg.a && mp != xseg.b {
+                sub_pts.push(mp)
+            }
+            i += 1u64
+        }
+
+        let k: u64 = sub_pts.len()
+        if k == 0u64 {
+            continue
+        }
+        if k > 1u64 {
+            sort_points_along_seg(mut sub_pts, xseg)
+        }
+
+        let first_p: IntPoint = sub_pts[0u64]
+        segs[seg_idx] = make_segment_count(xseg.a, first_p, cnt)
+        let prev_p: IntPoint = first_p
+        for idx in 1u64..k {
+            let cur_p: IntPoint = sub_pts[idx]
+            if cur_p != prev_p {
+                segs.push(make_segment_count(prev_p, cur_p, cnt))
+                prev_p = cur_p
+            }
+        }
+        if prev_p != xseg.b {
+            segs.push(make_segment_count(prev_p, xseg.b, cnt))
+        }
+    }
+
+    let _ = sort_and_merge_segments(mut segs)
+}
+
+@inline
+priv fn y_bucket(y: i32, min_y: i64, span_p1: u64, num_buckets: u64) -> u64 {
+    if span_p1 <= 1u64 {
+        return 0u64
+    }
+    let off: u64 = (y.to_i64() - min_y).to_u64()
+    let b: u64 = u128_div_u128_to_u64(mul_u64_wide(off, num_buckets), U128.from_u64(span_p1))
+    if b >= num_buckets { num_buckets - 1u64 } else { b }
+}
+
+priv fn scan_pass_list(segs: [Segment], mut marks: Vec<SplitMark>, snap: SnapRadius) -> bool {
+    let n: u64 = segs.len
+    let need_fix: bool = false
+    for i in 0u64..n {
+        let xsi: XSegment = segs[i].seg
+        let i_min_y: i32 = xsi.min_y()
+        let i_max_y: i32 = xsi.max_y()
+        let j: u64 = i + 1u64
+        while j < n {
+            let xsj: XSegment = segs[j].seg
+            if xsi.b.x < xsj.a.x {
+                break
+            }
+            if !(xsj.max_y() < i_min_y || xsj.min_y() > i_max_y) {
+                if mark_pair(i, j, xsi, xsj, mut marks, snap) {
+                    need_fix = true
+                }
+            }
+            j += 1u64
+        }
+    }
+    need_fix
+}
+
+priv fn scan_pass_buckets(segs: [Segment], mut marks: Vec<SplitMark>, snap: SnapRadius) -> bool {
+    let n: u64 = segs.len
+    let min_y_i32: i32 = segs[0u64].seg.a.y
+    let max_y_i32: i32 = min_y_i32
+    for i in 0u64..n {
+        let s: XSegment = segs[i].seg
+        let lo: i32 = s.min_y()
+        let hi: i32 = s.max_y()
+        if lo < min_y_i32 { min_y_i32 = lo }
+        if hi > max_y_i32 { max_y_i32 = hi }
+    }
+    let min_y: i64 = min_y_i32.to_i64()
+    let span_p1: u64 = (max_y_i32.to_i64() - min_y).to_u64() + 1u64
+    let num_buckets: u64 = if n >= 512u64 { 128u64 } else { 64u64 }
+
+    let buckets: Vec<Vec<u64>> = Vec.with_capacity<Vec<u64>>(num_buckets)
+    for _ in 0u64..num_buckets {
+        buckets.push(Vec.new<u64>())
+    }
+    let seen: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let stamp: u32 = 0u32
+    let need_fix: bool = false
+
+    for i in 0u64..n {
+        let xsi: XSegment = segs[i].seg
+        let cur_x: i32 = xsi.a.x
+        let i_min_y: i32 = xsi.min_y()
+        let i_max_y: i32 = xsi.max_y()
+        let b0: u64 = y_bucket(i_min_y, min_y, span_p1, num_buckets)
+        let b1: u64 = y_bucket(i_max_y, min_y, span_p1, num_buckets)
+
+        stamp += 1u32
+        for bk in b0..=b1 {
+            let k: u64 = 0u64
+            while k < buckets[bk].len() {
+                let ej: u64 = buckets[bk][k]
+                let xsj: XSegment = segs[ej].seg
+                if xsj.b.x < cur_x {
+                    let last_idx: u64 = buckets[bk].len() - 1u64
+                    buckets[bk][k] = buckets[bk][last_idx]
+                    let _ = buckets[bk].pop() ?? 0u64
+                    continue
+                }
+                if seen[ej] != stamp {
+                    seen[ej] = stamp
+                    if !(xsj.max_y() < i_min_y || xsj.min_y() > i_max_y) {
+                        if mark_pair(ej, i, xsj, xsi, mut marks, snap) {
+                            need_fix = true
+                        }
+                    }
+                }
+                k += 1u64
+            }
+            buckets[bk].push(i)
+        }
+    }
+    need_fix
+}
+
+/// Splits all intersecting and overlapping segments in `segs` until the
+/// arrangement is strictly planar (intersecting only at shared endpoints).
+/// Returns `true` if any merge or split occurred.
+pub fn split_segments(mut segs: Vec<Segment>) -> bool {
+    if segs.len() == 0u64 {
+        return false
+    }
+    let any_merged: bool = sort_and_merge_segments(mut segs)
+    if segs.len() < 2u64 {
+        return any_merged
+    }
+
+    let marks: Vec<SplitMark> = Vec.with_capacity<SplitMark>(32u64)
+    let snap: SnapRadius = SnapRadius.initial()
+    let any_split: bool = false
+    let need_fix: bool = true
+    let iter: u32 = 0u32
+
+    while need_fix && segs.len() > 1u64 && iter < 64u32 {
+        iter += 1u32
+        marks.clear()
+        need_fix = if segs.len() <= 128u64 {
+            scan_pass_list(segs.view_of(), mut marks, snap)
+        } else {
+            scan_pass_buckets(segs.view_of(), mut marks, snap)
+        }
+        if marks.len() == 0u64 {
+            break
+        }
+        any_split = true
+        apply_marks(mut segs, mut marks)
+        snap.increment()
+    }
+    any_merged || any_split
+}

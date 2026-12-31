@@ -1,0 +1,171 @@
+/// Additional edge-case tests: self-intersecting star (EvenOdd vs NonZero),
+/// concave C-shape hole binding, touching vertices, checkerboard, options,
+/// and top-level convenience APIs (`overlay`, `IntShapes`, `float_overlay`).
+namespace i_overlay
+
+priv fn box_ccw(x0: i32, y0: i32, x1: i32, y1: i32) -> IntContour {
+    IntContour.from_slice([
+        IntPoint.new(x0, y0),
+        IntPoint.new(x1, y0),
+        IntPoint.new(x1, y1),
+        IntPoint.new(x0, y1),
+    ])
+}
+
+test "pentagram_star_even_odd_vs_non_zero" {
+    // Self-intersecting 5-point star scaled so all vertices are large integers.
+    let star: [IntPoint; 5] = [
+        IntPoint.new(0i32, 1000i32),
+        IntPoint.new(-588i32, -809i32),
+        IntPoint.new(951i32, 309i32),
+        IntPoint.new(-951i32, 309i32),
+        IntPoint.new(588i32, -809i32),
+    ]
+    let r_nz: Vec<IntShape> = simplify_contour(star, .NonZero)
+    let r_eo: Vec<IntShape> = simplify_contour(star, .EvenOdd)
+
+    // NonZero fills the center pentagon (1 shape, 0 holes, 10-vertex star outline).
+    assert r_nz.len() == 1u64
+    assert r_nz[0u64].holes_len() == 0u64
+    assert r_nz[0u64].contours[0u64].len() == 10u64
+
+    // EvenOdd leaves the center pentagon hollow (1 shape with 1 pentagonal hole, or 5 tips).
+    // Wait: a pentagram's center pentagon has winding 2 (even), surrounded by 5 triangular tips touching at 5 vertices!
+    // Each tip touches its neighbor only at a vertex -> 5 triangular shapes (or 1 shape with 1 hole if connected):
+    // Under EvenOdd, the center pentagon is empty and the 5 outer triangles meet only at 5 vertices -> 5 shapes!
+    assert r_eo.len() == 5u64
+    assert shapes_area2(r_nz.view_of()) > shapes_area2(r_eo.view_of())
+    assert shapes_area2(r_eo.view_of()) > 0i64
+}
+
+test "touching_vertex_and_checkerboard" {
+    // Two squares touching only at corner (10, 10).
+    let s1: Vec<IntShape> = [IntShape.from_outer(box_ccw(0i32, 0i32, 10i32, 10i32))]
+    let s2: Vec<IntShape> = [IntShape.from_outer(box_ccw(10i32, 10i32, 20i32, 20i32))]
+    let ru: Vec<IntShape> = overlay(s1.view_of(), s2.view_of(), .NonZero, .Union)
+    let ri: Vec<IntShape> = overlay(s1.view_of(), s2.view_of(), .NonZero, .Intersect)
+    let rx: Vec<IntShape> = overlay(s1.view_of(), s2.view_of(), .NonZero, .Xor)
+    assert ru.len() == 2u64
+    assert ri.len() == 0u64
+    assert rx.len() == 2u64
+    assert shapes_area2(ru.view_of()) == 400i64
+
+    // 3x3 checkerboard (5 black squares touching at corners) union 4 white squares -> single 30x30 square!
+    let black: Vec<IntContour> = Vec.new<IntContour>()
+    let white: Vec<IntContour> = Vec.new<IntContour>()
+    for r in 0i32..3i32 {
+        for c in 0i32..3i32 {
+            let cell: IntContour = box_ccw(c * 10i32, r * 10i32, (c + 1i32) * 10i32, (r + 1i32) * 10i32)
+            if ((r + c) & 1i32) == 0i32 {
+                black.push(move cell)
+            } else {
+                white.push(move cell)
+            }
+        }
+    }
+    let full: Vec<IntShape> = overlay_contours(black.view_of(), white.view_of(), .NonZero, .Union)
+    let empty_i: Vec<IntShape> = overlay_contours(black.view_of(), white.view_of(), .NonZero, .Intersect)
+    assert full.len() == 1u64
+    assert full[0u64].len() == 1u64
+    assert full[0u64].contours[0u64].len() == 4u64
+    assert shapes_area2(full.view_of()) == 1800i64
+    assert empty_i.len() == 0u64
+}
+
+test "concave_c_shape_hole_binding_with_bay_island" {
+    // C-shaped outer polygon: outer [0..30]x[0..30] minus open bay [10..30]x[10..20].
+    // Plus a detached square island [15..25]x[12..18] sitting inside the open bay!
+    // Plus a hole [12..28]x[22..28] inside the UPPER arm of the C-shape!
+    // Plus a hole [17..23]x[14..16] inside the detached bay island!
+    let c_outer: IntContour = IntContour.from_slice([
+        IntPoint.new(0i32, 0i32),
+        IntPoint.new(30i32, 0i32),
+        IntPoint.new(30i32, 10i32),
+        IntPoint.new(10i32, 10i32),
+        IntPoint.new(10i32, 20i32),
+        IntPoint.new(30i32, 20i32),
+        IntPoint.new(30i32, 30i32),
+        IntPoint.new(0i32, 30i32),
+    ])
+    let bay_island: IntContour = box_ccw(15i32, 12i32, 25i32, 18i32)
+    let subj: Vec<IntContour> = [move c_outer, move bay_island]
+
+    let hole_arm: IntContour = box_ccw(12i32, 22i32, 28i32, 28i32)
+    let hole_island: IntContour = box_ccw(17i32, 14i32, 23i32, 16i32)
+    let clip: Vec<IntContour> = [move hole_arm, move hole_island]
+
+    let diff: Vec<IntShape> = overlay_contours(subj.view_of(), clip.view_of(), .NonZero, .Difference)
+    // Expect 2 shapes, each with exactly 1 hole!
+    assert diff.len() == 2u64
+    assert diff[0u64].holes_len() == 1u64
+    assert diff[1u64].holes_len() == 1u64
+
+    // C-shape area = 900 - 200 = 700, arm hole = 96 -> 604
+    // Bay island area = 60, island hole = 12 -> 48
+    // Total area = 652 -> area2 = 1304
+    assert shapes_area2(diff.view_of()) == 1304i64
+}
+
+test "options_min_area_collinear_and_wrappers" {
+    // Two disjoint squares: one 2x2 (area 4) and one 10x10 (area 100).
+    let s_small: IntShape = IntShape.from_outer(box_ccw(0i32, 0i32, 2i32, 2i32))
+    let s_big: IntShape = IntShape.from_outer(box_ccw(20i32, 0i32, 30i32, 10i32))
+    let both: IntShapes = IntShapes.new()
+    both.push(move s_small)
+    both.push(move s_big)
+    assert both.len() == 2u64
+    assert !both.is_empty()
+
+    let opts: IntOverlayOptions = IntOverlayOptions {
+        preserve_input_collinear: false,
+        output_direction: .CounterClockwise,
+        preserve_output_collinear: false,
+        min_output_area: 10u64,
+    }
+    let filtered: Vec<IntShape> = simplify_with_options(both.shapes.view_of(), .NonZero, opts)
+    assert filtered.len() == 1u64
+    assert shapes_area2(filtered.view_of()) == 200i64
+
+    // Preserve collinear vertices on merged adjacent squares (keeps midpoints at x=5).
+    let adj: Vec<IntShape> = [
+        IntShape.from_outer(box_ccw(0i32, 0i32, 5i32, 10i32)),
+        IntShape.from_outer(box_ccw(5i32, 0i32, 10i32, 10i32)),
+    ]
+    let kept: Vec<IntShape> = simplify_with_options(adj.view_of(), .NonZero, IntOverlayOptions.keep_output_points())
+    assert kept.len() == 1u64
+    assert kept[0u64].contours[0u64].len() == 6u64
+
+    // Top-level `float_overlay` helper.
+    let fa: Vec<FloatShape> = [FloatShape {
+        contours: [FloatContour.from_points([
+            FloatPoint.new(0.0, 0.0), FloatPoint.new(4.0, 0.0),
+            FloatPoint.new(4.0, 4.0), FloatPoint.new(0.0, 4.0),
+        ])],
+    }]
+    let fb: Vec<FloatShape> = [FloatShape {
+        contours: [FloatContour.from_points([
+            FloatPoint.new(2.0, 2.0), FloatPoint.new(6.0, 2.0),
+            FloatPoint.new(6.0, 6.0), FloatPoint.new(2.0, 6.0),
+        ])],
+    }]
+    let fu: Vec<FloatShape> = float_overlay(fa.view_of(), fb.view_of(), .NonZero, .Union)
+    let fi: Vec<FloatShape> = float_overlay(fa.view_of(), fb.view_of(), .NonZero, .Intersect)
+    assert fu.len() == 1u64 && fu[0u64].contours[0u64].points.len() == 8u64
+    assert fi.len() == 1u64 && fi[0u64].contours[0u64].points.len() == 4u64
+}
+
+test "upstream_snap_grid_protection_halves" {
+    // Ported from `src/split/cross_solver.rs`: grid_protection_halves_between_passes.
+    let a: XSegment = XSegment.new(IntPoint.new(-3i32, -4i32), IntPoint.new(3i32, 4i32))
+    let b: XSegment = XSegment.new(IntPoint.new(0i32, 1i32), IntPoint.new(3i32, -5i32))
+    let snap: SnapRadius = SnapRadius.initial()
+    let dummy: CrossHit = CrossHit { point: IntPoint.new(99i32, 99i32), kind: .Overlap, is_round: false }
+    let first: CrossHit = cross_segments(a, b, snap) ?? dummy
+    assert first.kind == .Pure
+    assert first.point == IntPoint.ZERO
+    // Increment grid_shift without growing radius_squared (matches snap.increment(0)).
+    let snap2: SnapRadius = SnapRadius { radius_squared: 1u64, grid_shift: 2u32 }
+    let second: CrossHit = cross_segments(a, b, snap2) ?? dummy
+    assert second.kind == .OtherEnd
+    assert second.point == b.a
+}

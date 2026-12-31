@@ -1,0 +1,188 @@
+/// Unit tests and `@budget(max_heap_allocs: 0)` proofs for 128-bit arithmetic,
+/// exact geometric predicates, fill/overlay rules, and `SweepTree` vs `ScanList`.
+namespace i_overlay
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_predicates_kernel(pts: [IntPoint], q: IntPoint) -> i64 {
+    let o: i32 = orient(pts[0u64], pts[1u64], pts[2u64])
+    let hit: bool = segments_intersect(pts[0u64], pts[2u64], pts[1u64], pts[3u64])
+    let a2: i64 = contour_area2(pts)
+    let ccw: bool = contour_is_ccw(pts)
+    let inside: bool = point_in_contour(q, pts)
+    let (_, fill) = apply_fill_rule(.NonZero, ShapeCount.new(1i32, 0i32), ShapeCount.ZERO)
+    let inc: bool = apply_overlay_rule(.Union, fill)
+    let top: bool = overlay_rule_is_fill_top(.Union, fill)
+    let acc: i64 = a2 + o.to_i64()
+    if hit { acc += 1i64 }
+    if ccw { acc += 2i64 }
+    if inside { acc += 4i64 }
+    if inc { acc += 8i64 }
+    if top { acc += 16i64 }
+    acc
+}
+
+test "zero_alloc_hot_paths" {
+    let sq: [IntPoint; 4] = [
+        IntPoint.new(0i32, 0i32),
+        IntPoint.new(10i32, 0i32),
+        IntPoint.new(10i32, 10i32),
+        IntPoint.new(0i32, 10i32),
+    ]
+    let res: i64 = zero_alloc_predicates_kernel(sq, IntPoint.new(5i32, 5i32))
+    // area2=200, o=+1, hit=true(+1), ccw=true(+2), inside=true(+4), inc=true(+8), top=true(+16)
+    assert res == 232i64
+}
+
+test "wide128_exact_cross_and_div" {
+    // Full i32 range coordinates where 64-bit cross product would overflow.
+    let big: i32 = 1_000_000_000i32
+    let a: IntPoint = IntPoint.new(-big, -big)
+    let b: IntPoint = IntPoint.new(big, -big)
+    let c: IntPoint = IntPoint.new(big, big)
+    assert orient(a, b, c) == 1i32
+    assert orient(a, c, b) == -1i32
+    assert orient(a, IntPoint.ZERO, c) == 0i32
+
+    // Near-collinear with +/-1 perturbation at 10^9 scale: exact 128-bit distinguishes!
+    let p_above: IntPoint = IntPoint.new(0i32, 1i32)
+    let p_below: IntPoint = IntPoint.new(0i32, -1i32)
+    assert orient(a, c, p_above) == 1i32
+    assert orient(a, c, p_below) == -1i32
+
+    // Division with >64-bit divisor.
+    let den: U128 = U128 { lo: 0u64, hi: 2u64 }
+    let num: U128 = U128 { lo: 0u64, hi: 14u64 }
+    assert u128_div_u128_to_u64(num, den) == 7u64
+    assert u128_div_round_half_toward_zero(U128.from_u64(5u64), U128.from_u64(2u64)) == 2u64
+    assert u128_div_round_half_toward_zero(U128.from_u64(6u64), U128.from_u64(4u64)) == 1u64
+    assert u128_div_round_half_toward_zero(U128.from_u64(7u64), U128.from_u64(4u64)) == 2u64
+}
+
+test "segments_intersect_and_cross_solver" {
+    let p0: IntPoint = IntPoint.new(0i32, 0i32)
+    let p1: IntPoint = IntPoint.new(10i32, 10i32)
+    let p2: IntPoint = IntPoint.new(0i32, 10i32)
+    let p3: IntPoint = IntPoint.new(10i32, 0i32)
+    assert segments_intersect(p0, p1, p2, p3)
+    assert !segments_intersect(p0, IntPoint.new(4i32, 0i32), IntPoint.new(6i32, 0i32), p3)
+    assert segments_intersect(p0, IntPoint.new(5i32, 0i32), IntPoint.new(5i32, 0i32), p3)
+
+    let hit: CrossHit = cross_segments(XSegment.new(p0, p1), XSegment.new(p2, p3), SnapRadius.initial()) ?? CrossHit { point: IntPoint.ZERO, kind: .Overlap, is_round: true }
+    assert hit.kind == .Pure
+    assert hit.point == IntPoint.new(5i32, 5i32)
+    assert !hit.is_round
+
+    // Upstream snap_radius squared-distance check: crossing of (0,0)-(5,5) and (0,3)-(5,-2) is (2,2),
+    // distance^2 to (0,3) is 5.
+    let s_a: XSegment = XSegment.new(IntPoint.new(0i32, 0i32), IntPoint.new(5i32, 5i32))
+    let s_b: XSegment = XSegment.new(IntPoint.new(0i32, 3i32), IntPoint.new(5i32, -2i32))
+    let h4: CrossHit = cross_segments(s_a, s_b, SnapRadius { radius_squared: 4u64, grid_shift: 1u32 }) ?? hit
+    assert h4.kind == .Pure
+    assert h4.point == IntPoint.new(2i32, 2i32)
+    let h5: CrossHit = cross_segments(s_a, s_b, SnapRadius { radius_squared: 5u64, grid_shift: 1u32 }) ?? hit
+    assert h5.kind == .OtherEnd
+    assert h5.point == IntPoint.new(0i32, 3i32)
+
+    // Axis-aligned exact crossings.
+    let horiz: XSegment = XSegment.new(IntPoint.new(0i32, 5i32), IntPoint.new(10i32, 5i32))
+    let vert: XSegment = XSegment.new(IntPoint.new(4i32, 0i32), IntPoint.new(4i32, 10i32))
+    let hv: CrossHit = cross_segments(horiz, vert, SnapRadius.initial()) ?? hit
+    assert hv.kind == .Pure
+    assert hv.point == IntPoint.new(4i32, 5i32)
+    assert !hv.is_round
+
+    // Shared endpoints produce None (no split).
+    let shared: Option<CrossHit> = cross_segments(
+        XSegment.new(IntPoint.new(0i32, 0i32), IntPoint.new(5i32, 0i32)),
+        XSegment.new(IntPoint.new(5i32, 0i32), IntPoint.new(5i32, 5i32)),
+        SnapRadius.initial(),
+    )
+    assert shared.is_none()
+}
+
+test "contour_area_and_winding" {
+    let ccw: [IntPoint; 4] = [
+        IntPoint.new(0i32, 0i32),
+        IntPoint.new(10i32, 0i32),
+        IntPoint.new(10i32, 10i32),
+        IntPoint.new(0i32, 10i32),
+    ]
+    let cw: [IntPoint; 4] = [
+        IntPoint.new(0i32, 0i32),
+        IntPoint.new(0i32, 10i32),
+        IntPoint.new(10i32, 10i32),
+        IntPoint.new(10i32, 0i32),
+    ]
+    assert contour_area2(ccw) == 200i64
+    assert contour_is_ccw(ccw)
+    assert contour_area2(cw) == -200i64
+    assert !contour_is_ccw(cw)
+
+    assert point_winding_number(IntPoint.new(5i32, 5i32), ccw) == 1i32
+    assert point_winding_number(IntPoint.new(5i32, 5i32), cw) == -1i32
+    assert point_winding_number(IntPoint.new(15i32, 5i32), ccw) == 0i32
+    assert point_in_contour(IntPoint.new(5i32, 5i32), ccw)
+    assert !point_in_contour(IntPoint.new(-1i32, 5i32), ccw)
+    assert point_in_contour_with_rule(IntPoint.new(5i32, 5i32), ccw, .Positive)
+    assert !point_in_contour_with_rule(IntPoint.new(5i32, 5i32), ccw, .Negative)
+    assert point_in_contour_with_rule(IntPoint.new(5i32, 5i32), cw, .Negative)
+}
+
+test "fill_and_overlay_rules_matrix" {
+    let (top_nz, fill_nz) = apply_fill_rule(.NonZero, ShapeCount.new(1i32, 0i32), ShapeCount.new(1i32, 0i32))
+    assert top_nz == ShapeCount.new(2i32, 0i32)
+    assert fill_nz == SUBJ_BOTH
+    assert !apply_overlay_rule(.Subject, fill_nz)
+
+    let (_, fill_eo) = apply_fill_rule(.EvenOdd, ShapeCount.new(1i32, 0i32), ShapeCount.new(1i32, 0i32))
+    assert fill_eo == SUBJ_BOTTOM
+    assert apply_overlay_rule(.Subject, fill_eo)
+    assert !overlay_rule_is_fill_top(.Subject, fill_eo)
+
+    let (_, fill_pos) = apply_fill_rule(.Positive, ShapeCount.new(-1i32, 0i32), ShapeCount.ZERO)
+    assert fill_pos == FILL_NONE
+    let (_, fill_neg) = apply_fill_rule(.Negative, ShapeCount.new(-1i32, 0i32), ShapeCount.ZERO)
+    assert fill_neg == SUBJ_TOP
+
+    // Intersect boundary: subj+clip on top, only subj on bottom -> included for Intersect & Clip & Xor!
+    let f_ic: u8 = SUBJ_TOP | SUBJ_BOTTOM | CLIP_TOP
+    assert apply_overlay_rule(.Intersect, f_ic)
+    assert apply_overlay_rule(.Clip, f_ic)
+    assert apply_overlay_rule(.Difference, f_ic)
+    assert apply_overlay_rule(.Xor, f_ic)
+    assert !apply_overlay_rule(.Union, f_ic)
+    assert !apply_overlay_rule(.Subject, f_ic)
+    assert !apply_overlay_rule(.InverseDifference, f_ic)
+}
+
+test "sweep_tree_matches_scan_list" {
+    let tree: SweepTree = SweepTree.with_capacity(64u64)
+    let list: ScanList = ScanList.with_capacity(64u64)
+
+    // Insert 120 horizontal non-overlapping segments at different Y and staggered X expirations.
+    for i in 0u64..120u64 {
+        let x0: i32 = (i / 3u64).to_i32() * 2i32
+        let x1: i32 = x0 + 20i32 + ((i * 7u64) % 40u64).to_i32()
+        let y: i32 = ((i * 37u64) % 120u64).to_i32() * 4i32
+        let seg: XSegment = XSegment.new(IntPoint.new(x0, y), IntPoint.new(x1, y))
+        let payload: u64 = i + 1u64
+
+        // Query before insert at x = x0 across several y heights.
+        let q1: IntPoint = IntPoint.new(x0, y + 1i32)
+        let q2: IntPoint = IntPoint.new(x0, y - 1i32)
+        assert tree.find_under_point(q1, 0u64) == list.find_under_point(q1, 0u64)
+        assert tree.find_under_point(q2, 0u64) == list.find_under_point(q2, 0u64)
+
+        tree.insert(seg, payload)
+        list.insert(seg, payload)
+    }
+
+    // Expire everything step by step and verify exact parity.
+    for step in 0u64..60u64 {
+        let qx: i32 = step.to_i32() * 3i32
+        for yi in 0u64..10u64 {
+            let qp: IntPoint = IntPoint.new(qx, yi.to_i32() * 50i32 + 1i32)
+            assert tree.find_under_point(qp, 0u64) == list.find_under_point(qp, 0u64)
+        }
+    }
+}

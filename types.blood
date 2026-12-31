@@ -1,0 +1,350 @@
+/// Core geometry types, boolean rules, options, and segment representations
+/// matching `i_overlay 9.5.0` conventions (default outer CCW, holes CW).
+namespace i_overlay
+
+/// 2D exact integer point `(x, y)` ordered lexicographically by `x`, then `y`.
+@derive(Copy, Eq, Hash, Default)
+pub struct IntPoint {
+    pub x: i32 = 0i32,
+    pub y: i32 = 0i32,
+}
+
+pub const IntPoint.ZERO: IntPoint = IntPoint { x: 0i32, y: 0i32 }
+
+@inline
+pub fn IntPoint.new(x: i32, y: i32) -> IntPoint {
+    IntPoint { x, y }
+}
+
+impl std.Ord for IntPoint {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        if a.x != b.x {
+            return if a.x < b.x { .Less } else { .Greater }
+        }
+        if a.y != b.y {
+            return if a.y < b.y { .Less } else { .Greater }
+        }
+        .Equal
+    }
+
+    @inline
+    fn unordered(_v: Self) -> bool { false }
+}
+
+/// 2D floating-point coordinate `(x, y)` used by `FloatOverlay`.
+@derive(Copy, Default)
+pub struct FloatPoint {
+    pub x: f64 = 0.0,
+    pub y: f64 = 0.0,
+}
+
+@inline
+pub fn FloatPoint.new(x: f64, y: f64) -> FloatPoint {
+    FloatPoint { x, y }
+}
+
+/// A closed integer polygon contour (auto-closed from last point back to first).
+@derive(Eq, Default)
+pub struct IntContour {
+    pub points: Vec<IntPoint> = [],
+}
+
+pub fn IntContour.new() -> IntContour {
+    IntContour { points: Vec.new<IntPoint>() }
+}
+
+pub fn IntContour.with_capacity(cap: u64) -> IntContour {
+    IntContour { points: Vec.with_capacity<IntPoint>(cap) }
+}
+
+pub fn IntContour.from_points(move points: Vec<IntPoint>) -> IntContour {
+    IntContour { points }
+}
+
+pub fn IntContour.from_slice(pts: [IntPoint]) -> IntContour {
+    let out: Vec<IntPoint> = Vec.with_capacity<IntPoint>(pts.len)
+    for i in 0u64..pts.len {
+        out.push(pts[i])
+    }
+    IntContour { points: out }
+}
+
+@inline
+pub fn IntContour.len(c: IntContour) -> u64 {
+    c.points.len()
+}
+
+@inline
+pub fn IntContour.is_empty(c: IntContour) -> bool {
+    c.points.len() == 0u64
+}
+
+@inline
+pub fn IntContour.push(mut c: IntContour, p: IntPoint) {
+    c.points.push(p)
+}
+
+@inline
+pub fn IntContour.points_view(c: IntContour) -> [IntPoint] {
+    c.points.view_of()
+}
+
+pub fn IntContour.reverse(mut c: IntContour) {
+    c.points.reverse()
+}
+
+/// A single integer polygon shape: `contours[0]` is the outer boundary,
+/// and `contours[1..]` are its holes.
+@derive(Eq, Default)
+pub struct IntShape {
+    pub contours: Vec<IntContour> = [],
+}
+
+pub fn IntShape.new() -> IntShape {
+    IntShape { contours: Vec.new<IntContour>() }
+}
+
+pub fn IntShape.from_outer(move outer: IntContour) -> IntShape {
+    let cs: Vec<IntContour> = Vec.with_capacity<IntContour>(1u64)
+    cs.push(move outer)
+    IntShape { contours: cs }
+}
+
+pub fn IntShape.from_contours(move contours: Vec<IntContour>) -> IntShape {
+    IntShape { contours }
+}
+
+@inline
+pub fn IntShape.len(s: IntShape) -> u64 {
+    s.contours.len()
+}
+
+@inline
+pub fn IntShape.is_empty(s: IntShape) -> bool {
+    s.contours.len() == 0u64
+}
+
+@inline
+pub fn IntShape.holes_len(s: IntShape) -> u64 {
+    if s.contours.len() > 1u64 { s.contours.len() - 1u64 } else { 0u64 }
+}
+
+@inline
+pub fn IntShape.push_contour(mut s: IntShape, move c: IntContour) {
+    s.contours.push(move c)
+}
+
+/// Collection of `IntShape` polygons.
+@derive(Eq, Default)
+pub struct IntShapes {
+    pub shapes: Vec<IntShape> = [],
+}
+
+pub fn IntShapes.new() -> IntShapes {
+    IntShapes { shapes: Vec.new<IntShape>() }
+}
+
+pub fn IntShapes.from_vec(move shapes: Vec<IntShape>) -> IntShapes {
+    IntShapes { shapes }
+}
+
+@inline
+pub fn IntShapes.len(ss: IntShapes) -> u64 {
+    ss.shapes.len()
+}
+
+@inline
+pub fn IntShapes.is_empty(ss: IntShapes) -> bool {
+    ss.shapes.len() == 0u64
+}
+
+@inline
+pub fn IntShapes.push(mut ss: IntShapes, move s: IntShape) {
+    ss.shapes.push(move s)
+}
+
+/// Closed floating-point polygon contour.
+@derive(Default)
+pub struct FloatContour {
+    pub points: Vec<FloatPoint> = [],
+}
+
+pub fn FloatContour.from_points(move points: Vec<FloatPoint>) -> FloatContour {
+    FloatContour { points }
+}
+
+/// Single floating-point polygon shape (`contours[0]` outer, `contours[1..]` holes).
+@derive(Default)
+pub struct FloatShape {
+    pub contours: Vec<FloatContour> = [],
+}
+
+/// Role of an input shape in a boolean overlay operation.
+@derive(Copy, Eq, Hash)
+pub enum ShapeType {
+    Subject,
+    Clip,
+}
+
+/// Fill rule determining interior regions from integer winding counts.
+/// In standard Cartesian coordinates (Y-up), CCW contours contribute `+1`
+/// winding and CW contours contribute `-1` winding.
+@derive(Copy, Eq, Hash)
+pub enum FillRule {
+    EvenOdd,
+    NonZero,
+    Positive,
+    Negative,
+}
+
+/// Boolean overlay operation applied to subject and clip regions.
+@derive(Copy, Eq, Hash)
+pub enum OverlayRule {
+    Subject,
+    Clip,
+    Intersect,
+    Union,
+    Difference,
+    InverseDifference,
+    Xor,
+}
+
+/// Winding orientation for extracted outer contours (holes take the opposite).
+@derive(Copy, Eq, Hash)
+pub enum ContourDirection {
+    CounterClockwise,
+    Clockwise,
+}
+
+/// Configuration options for integer polygon boolean extraction.
+@derive(Copy, Eq)
+pub struct IntOverlayOptions {
+    pub preserve_input_collinear: bool = false,
+    pub output_direction: ContourDirection = .CounterClockwise,
+    pub preserve_output_collinear: bool = false,
+    pub min_output_area: u64 = 0u64,
+}
+
+pub fn IntOverlayOptions.default() -> IntOverlayOptions {
+    IntOverlayOptions {
+        preserve_input_collinear: false,
+        output_direction: .CounterClockwise,
+        preserve_output_collinear: false,
+        min_output_area: 0u64,
+    }
+}
+
+pub fn IntOverlayOptions.keep_all_points() -> IntOverlayOptions {
+    IntOverlayOptions {
+        preserve_input_collinear: true,
+        output_direction: .CounterClockwise,
+        preserve_output_collinear: true,
+        min_output_area: 0u64,
+    }
+}
+
+pub fn IntOverlayOptions.keep_output_points() -> IntOverlayOptions {
+    IntOverlayOptions {
+        preserve_input_collinear: false,
+        output_direction: .CounterClockwise,
+        preserve_output_collinear: true,
+        min_output_area: 0u64,
+    }
+}
+
+/// Winding delta pair `(subj, clip)` carried by a directed segment.
+@derive(Copy, Eq, Default)
+pub struct ShapeCount {
+    pub subj: i32 = 0i32,
+    pub clip: i32 = 0i32,
+}
+
+pub const ShapeCount.ZERO: ShapeCount = ShapeCount { subj: 0i32, clip: 0i32 }
+
+@inline
+pub fn ShapeCount.new(subj: i32, clip: i32) -> ShapeCount {
+    ShapeCount { subj, clip }
+}
+
+@inline
+pub fn ShapeCount.add(a: ShapeCount, b: ShapeCount) -> ShapeCount {
+    ShapeCount { subj: a.subj + b.subj, clip: a.clip + b.clip }
+}
+
+@inline
+pub fn ShapeCount.invert(c: ShapeCount) -> ShapeCount {
+    ShapeCount { subj: -c.subj, clip: -c.clip }
+}
+
+@inline
+pub fn ShapeCount.is_not_empty(c: ShapeCount) -> bool {
+    c.subj != 0i32 || c.clip != 0i32
+}
+
+/// Canonical directed segment with `a < b` lexicographically.
+@derive(Copy, Eq, Default)
+pub struct XSegment {
+    pub a: IntPoint = IntPoint.ZERO,
+    pub b: IntPoint = IntPoint.ZERO,
+}
+
+@inline
+pub fn XSegment.new(a: IntPoint, b: IntPoint) -> XSegment {
+    XSegment { a, b }
+}
+
+@inline
+pub fn XSegment.is_not_vertical(s: XSegment) -> bool {
+    s.a.x != s.b.x
+}
+
+@inline
+pub fn XSegment.min_y(s: XSegment) -> i32 {
+    if s.a.y < s.b.y { s.a.y } else { s.b.y }
+}
+
+@inline
+pub fn XSegment.max_y(s: XSegment) -> i32 {
+    if s.a.y > s.b.y { s.a.y } else { s.b.y }
+}
+
+impl std.Ord for XSegment {
+    @inline
+    fn cmp(u: Self, v: Self) -> Ordering {
+        let ca: Ordering = std.Ord.cmp(u.a, v.a)
+        if ca != .Equal { ca } else { std.Ord.cmp(u.b, v.b) }
+    }
+
+    @inline
+    fn unordered(_v: Self) -> bool { false }
+}
+
+/// Weighted canonical segment carrying `(subj, clip)` winding deltas.
+@derive(Copy, Eq, Default)
+pub struct Segment {
+    pub seg: XSegment = XSegment { a: IntPoint.ZERO, b: IntPoint.ZERO },
+    pub count: ShapeCount = ShapeCount.ZERO,
+}
+
+impl std.Ord for Segment {
+    @inline
+    fn cmp(u: Self, v: Self) -> Ordering {
+        std.Ord.cmp(u.seg, v.seg)
+    }
+
+    @inline
+    fn unordered(_v: Self) -> bool { false }
+}
+
+/// Segment fill bitmask flags (4 bits: subj_top, subj_bot, clip_top, clip_bot).
+pub const FILL_NONE: u8 = 0u8
+pub const SUBJ_TOP: u8 = 1u8
+pub const SUBJ_BOTTOM: u8 = 2u8
+pub const CLIP_TOP: u8 = 4u8
+pub const CLIP_BOTTOM: u8 = 8u8
+pub const SUBJ_BOTH: u8 = 3u8
+pub const CLIP_BOTH: u8 = 12u8
+pub const BOTH_TOP: u8 = 5u8
+pub const BOTH_BOTTOM: u8 = 10u8
+pub const FILL_ALL: u8 = 15u8

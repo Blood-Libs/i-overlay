@@ -1,0 +1,187 @@
+/// Sweep-line hole-to-outer-shape binder (`ShapeBinder`) matching `i_overlay 9.5.0`.
+namespace i_overlay
+
+@derive(Copy, Eq, Default)
+priv struct BindSeg {
+    priv id: u64 = 0u64,
+    priv seg: XSegment = XSegment { a: IntPoint.ZERO, b: IntPoint.ZERO },
+}
+
+@inline
+priv fn cmp_bind_seg(u: BindSeg, v: BindSeg) -> Ordering {
+    let ca: Ordering = std.Ord.cmp(u.seg.a, v.seg.a)
+    if ca != .Equal {
+        return ca
+    }
+    vseg_cmp_angle(u.seg, v.seg)
+}
+
+priv fn left_bottom_segment(pts: [IntPoint]) -> XSegment {
+    let n: u64 = pts.len
+    let a: IntPoint = pts[0u64]
+    for i in 1u64..n {
+        if pts[i] < a {
+            a = pts[i]
+        }
+    }
+    let has_best: bool = false
+    let best: XSegment = XSegment.new(a, a)
+    for i in 0u64..n {
+        if pts[i] != a {
+            continue
+        }
+        let next_pt: IntPoint = pts[if i + 1u64 < n { i + 1u64 } else { 0u64 }]
+        let prev_pt: IntPoint = pts[if i > 0u64 { i - 1u64 } else { n - 1u64 }]
+        let s0: XSegment = XSegment.new(a, next_pt)
+        if !has_best || vseg_cmp(s0, best) == .Less {
+            best = s0
+            has_best = true
+        }
+        let s1: XSegment = XSegment.new(a, prev_pt)
+        if vseg_cmp(s1, best) == .Less {
+            best = s1
+        }
+    }
+    best
+}
+
+priv fn append_bind_edges(
+    pts: [IntPoint],
+    id: u64,
+    x_min: i32,
+    x_max: i32,
+    clockwise: bool,
+    mut out: Vec<BindSeg>,
+) {
+    let n: u64 = pts.len
+    if n < 2u64 {
+        return
+    }
+    let prev: IntPoint = pts[n - 1u64]
+    for i in 0u64..n {
+        let cur: IntPoint = pts[i]
+        if !clockwise {
+            if prev.x < cur.x && x_min < cur.x && prev.x <= x_max {
+                out.push(BindSeg { id, seg: XSegment.new(prev, cur) })
+            }
+        } else if cur.x < prev.x && x_min < prev.x && cur.x <= x_max {
+            out.push(BindSeg { id, seg: XSegment.new(cur, prev) })
+        }
+        prev = cur
+    }
+}
+
+priv fn fallback_find_parent(anchor_pt: IntPoint, shapes: [IntShape]) -> u64 {
+    let best_idx: u64 = 0u64
+    let best_area: u64 = std.u64.MAX
+    for si in 0u64..shapes.len {
+        let outer: [IntPoint] = shapes[si].contours[0u64].points.view_of()
+        if point_in_contour(anchor_pt, outer) {
+            let a: u64 = contour_area2(outer).unsigned_abs()
+            if a < best_area {
+                best_area = a
+                best_idx = si
+            }
+        }
+    }
+    best_idx
+}
+
+/// Assigns every hole contour in `holes` to its immediately enclosing outer shape
+/// in `shapes` via an O((N + H) log N) sweep line.
+pub fn bind_holes(mut shapes: Vec<IntShape>, move holes: Vec<IntContour>, clockwise: bool) {
+    let ns: u64 = shapes.len()
+    let nh: u64 = holes.len()
+    if ns == 0u64 || nh == 0u64 {
+        return
+    }
+    if ns == 1u64 {
+        for hole in move holes {
+            shapes[0u64].contours.push(move hole)
+        }
+        return
+    }
+
+    let anchors: Vec<BindSeg> = Vec.with_capacity<BindSeg>(nh)
+    for hi in 0u64..nh {
+        let seg: XSegment = left_bottom_segment(holes[hi].points.view_of())
+        anchors.push(BindSeg { id: (hi << 1u64) | 1u64, seg })
+    }
+    anchors.sort_unstable_by { u, v => cmp_bind_seg(u, v) }
+
+    let x_min: i32 = anchors[0u64].seg.a.x
+    let x_max: i32 = anchors[nh - 1u64].seg.a.x
+
+    let segs: Vec<BindSeg> = Vec.with_capacity<BindSeg>(ns * 4u64 + nh * 4u64)
+    for si in 0u64..ns {
+        let shape_id: u64 = si << 1u64
+        for ci in 0u64..shapes[si].contours.len() {
+            append_bind_edges(
+                shapes[si].contours[ci].points.view_of(),
+                shape_id,
+                x_min,
+                x_max,
+                clockwise,
+                mut segs,
+            )
+        }
+    }
+    for hi in 0u64..nh {
+        let hole_id: u64 = (hi << 1u64) | 1u64
+        append_bind_edges(
+            holes[hi].points.view_of(),
+            hole_id,
+            x_min,
+            x_max,
+            clockwise,
+            mut segs,
+        )
+    }
+    segs.sort_unstable_by { u, v => cmp_bind_seg(u, v) }
+
+    let parent_for_hole: Vec<u64> = Vec.filled<u64>(nh, 0u64)
+    let use_list: bool = ns < 32u64
+    let list: ScanList = ScanList.with_capacity(if use_list { 16u64 } else { 0u64 })
+    let tree: SweepTree = SweepTree.with_capacity(if use_list { 0u64 } else { 32u64 })
+
+    let j: u64 = 0u64
+    let sn: u64 = segs.len()
+    for ai in 0u64..nh {
+        let anchor: BindSeg = anchors[ai]
+        let ax: i32 = anchor.seg.a.x
+        while j < sn && cmp_bind_seg(segs[j], anchor) != .Greater {
+            let bs: BindSeg = segs[j]
+            if bs.seg.b.x > ax {
+                if use_list {
+                    list.insert(bs.seg, bs.id)
+                } else {
+                    tree.insert(bs.seg, bs.id)
+                }
+            }
+            j += 1u64
+        }
+
+        let target_id: u64 = if use_list {
+            list.find_under_segment(anchor.seg, std.u64.MAX)
+        } else {
+            tree.find_under_segment(anchor.seg, std.u64.MAX)
+        }
+        let parent_idx: u64 = if target_id == std.u64.MAX {
+            fallback_find_parent(anchor.seg.a, shapes.view_of())
+        } else if (target_id & 1u64) == 1u64 {
+            parent_for_hole[target_id >> 1u64]
+        } else {
+            target_id >> 1u64
+        }
+        parent_for_hole[anchor.id >> 1u64] = parent_idx
+    }
+
+    let hi: u64 = 0u64
+    for hole in move holes {
+        let p_idx: u64 = parent_for_hole[hi]
+        if p_idx < ns {
+            shapes[p_idx].contours.push(move hole)
+        }
+        hi += 1u64
+    }
+}

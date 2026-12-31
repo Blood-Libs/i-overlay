@@ -1,0 +1,358 @@
+/// Public polygon boolean API: `Overlay`, `overlay`, `simplify`, and `FloatOverlay`.
+namespace i_overlay
+
+/// Reusable integer polygon boolean builder matching `i_overlay::core::overlay::Overlay`.
+pub struct Overlay {
+    pub options: IntOverlayOptions,
+    priv segments: Vec<Segment>,
+}
+
+pub fn Overlay.new(capacity: u64) -> Overlay {
+    Overlay {
+        options: IntOverlayOptions.default(),
+        segments: Vec.with_capacity<Segment>(capacity),
+    }
+}
+
+pub fn Overlay.with_options(capacity: u64, options: IntOverlayOptions) -> Overlay {
+    Overlay {
+        options,
+        segments: Vec.with_capacity<Segment>(capacity),
+    }
+}
+
+pub fn Overlay.from_subj_and_clip(subj: [IntContour], clip: [IntContour]) -> Overlay {
+    let cap: u64 = 0u64
+    for i in 0u64..subj.len { cap += subj[i].points.len() }
+    for i in 0u64..clip.len { cap += clip[i].points.len() }
+    let ov: Overlay = Overlay.new(cap)
+    ov.add_contours(subj, .Subject)
+    ov.add_contours(clip, .Clip)
+    ov
+}
+
+pub fn Overlay.from_subj(subj: [IntContour]) -> Overlay {
+    let cap: u64 = 0u64
+    for i in 0u64..subj.len { cap += subj[i].points.len() }
+    let ov: Overlay = Overlay.new(cap)
+    ov.add_contours(subj, .Subject)
+    ov
+}
+
+pub fn Overlay.clear(mut ov: Overlay) {
+    ov.segments.clear()
+}
+
+pub fn Overlay.add_contour(mut ov: Overlay, contour: [IntPoint], shape_type: ShapeType) {
+    let _ = append_contour_segments(
+        mut ov.segments,
+        contour,
+        shape_type,
+        ov.options.preserve_input_collinear,
+    )
+}
+
+pub fn Overlay.add_contours(mut ov: Overlay, contours: [IntContour], shape_type: ShapeType) {
+    for i in 0u64..contours.len {
+        ov.add_contour(contours[i].points.view_of(), shape_type)
+    }
+}
+
+pub fn Overlay.add_shape(mut ov: Overlay, shape: IntShape, shape_type: ShapeType) {
+    ov.add_contours(shape.contours.view_of(), shape_type)
+}
+
+pub fn Overlay.add_shapes(mut ov: Overlay, shapes: [IntShape], shape_type: ShapeType) {
+    for i in 0u64..shapes.len {
+        ov.add_shape(shapes[i], shape_type)
+    }
+}
+
+/// Splits all segments, propagates winding numbers under `fill_rule`, and
+/// builds a reusable `OverlayGraph` capable of extracting multiple `OverlayRule`s.
+pub fn Overlay.build_graph(mut ov: Overlay, fill_rule: FillRule) -> Option<OverlayGraph> {
+    let _ = split_segments(mut ov.segments)
+    if ov.segments.len() == 0u64 {
+        return .None
+    }
+    let fills: Vec<u8> = compute_fills(ov.segments.view_of(), fill_rule)
+    .Some(build_overlay_graph(ov.segments.view_of(), fills.view_of(), ov.options, .None))
+}
+
+/// Executes a single boolean operation (`overlay_rule`, `fill_rule`) directly.
+pub fn Overlay.overlay(mut ov: Overlay, overlay_rule: OverlayRule, fill_rule: FillRule) -> Vec<IntShape> {
+    let _ = split_segments(mut ov.segments)
+    if ov.segments.len() == 0u64 {
+        return Vec.new<IntShape>()
+    }
+    let fills: Vec<u8> = compute_fills(ov.segments.view_of(), fill_rule)
+    let graph: OverlayGraph = build_overlay_graph(
+        ov.segments.view_of(),
+        fills.view_of(),
+        ov.options,
+        .Some(overlay_rule),
+    )
+    graph.extract_shapes(overlay_rule)
+}
+
+/// One-shot integer boolean operation on shape slices.
+pub fn overlay(
+    subj: [IntShape],
+    clip: [IntShape],
+    fill_rule: FillRule,
+    overlay_rule: OverlayRule,
+) -> Vec<IntShape> {
+    let ov: Overlay = Overlay.new(16u64)
+    ov.add_shapes(subj, .Subject)
+    ov.add_shapes(clip, .Clip)
+    ov.overlay(overlay_rule, fill_rule)
+}
+
+/// One-shot integer boolean operation on contour slices.
+pub fn overlay_contours(
+    subj: [IntContour],
+    clip: [IntContour],
+    fill_rule: FillRule,
+    overlay_rule: OverlayRule,
+) -> Vec<IntShape> {
+    let ov: Overlay = Overlay.from_subj_and_clip(subj, clip)
+    ov.overlay(overlay_rule, fill_rule)
+}
+
+/// Resolves self-intersections, overlapping contours, and degenerate vertices
+/// in `shapes` under `fill_rule` with default options (CCW outer, CW holes).
+pub fn simplify(shapes: [IntShape], fill_rule: FillRule) -> Vec<IntShape> {
+    simplify_with_options(shapes, fill_rule, IntOverlayOptions.default())
+}
+
+/// Resolves self-intersections and normalizes orientation with custom `options`.
+pub fn simplify_with_options(
+    shapes: [IntShape],
+    fill_rule: FillRule,
+    options: IntOverlayOptions,
+) -> Vec<IntShape> {
+    let ov: Overlay = Overlay.with_options(16u64, options)
+    ov.add_shapes(shapes, .Subject)
+    ov.overlay(.Subject, fill_rule)
+}
+
+/// Resolves self-intersections and normalizes orientation of a single contour.
+pub fn simplify_contour(contour: [IntPoint], fill_rule: FillRule) -> Vec<IntShape> {
+    let ov: Overlay = Overlay.new(contour.len)
+    ov.add_contour(contour, .Subject)
+    ov.overlay(.Subject, fill_rule)
+}
+
+/// Resolves self-intersections and normalizes orientation of a slice of contours.
+pub fn simplify_contours(contours: [IntContour], fill_rule: FillRule) -> Vec<IntShape> {
+    let ov: Overlay = Overlay.from_subj(contours)
+    ov.overlay(.Subject, fill_rule)
+}
+
+/// Power-of-two coordinate scaling adapter bridging `FloatPoint` (`f64`) and
+/// exact `IntPoint` (`i32`) arithmetic within the conservative `[-2^28, 2^28]` budget.
+@derive(Copy)
+pub struct FloatPointAdapter {
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub scale: f64,
+    pub inv_scale: f64,
+}
+
+pub fn FloatPointAdapter.with_scale(scale: f64, origin: FloatPoint) -> FloatPointAdapter {
+    let s: f64 = if scale > 0.0 { scale } else { 1.0 }
+    FloatPointAdapter {
+        origin_x: origin.x,
+        origin_y: origin.y,
+        scale: s,
+        inv_scale: 1.0 / s,
+    }
+}
+
+pub fn FloatPointAdapter.from_bounds(min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> FloatPointAdapter {
+    let dx: f64 = max_x - min_x
+    let dy: f64 = max_y - min_y
+    let half: f64 = 0.5 * (if dx > dy { dx } else { dy })
+    let max_abs_x: f64 = if std.f64.abs(min_x) > std.f64.abs(max_x) { std.f64.abs(min_x) } else { std.f64.abs(max_x) }
+    let max_abs_y: f64 = if std.f64.abs(min_y) > std.f64.abs(max_y) { std.f64.abs(min_y) } else { std.f64.abs(max_y) }
+    let max_abs: f64 = if max_abs_x > max_abs_y { max_abs_x } else { max_abs_y }
+
+    let ox: f64 = 0.0
+    let oy: f64 = 0.0
+    let ref_span: f64 = max_abs
+    // Recenter around midpoint when shapes are far from the origin relative to size.
+    if half > 0.0 && max_abs > half * 1024.0 {
+        ox = 0.5 * (min_x + max_x)
+        oy = 0.5 * (min_y + max_y)
+        ref_span = half
+    }
+
+    if ref_span <= 0.0 {
+        return FloatPointAdapter { origin_x: ox, origin_y: oy, scale: 1.0, inv_scale: 1.0 }
+    }
+    let exp_f: f64 = std.f64.floor(std.f64.log2(268435456.0 / ref_span))
+    let clamped: f64 = std.f64.clamp(exp_f, -500.0, 500.0)
+    let scale: f64 = std.f64.exp2(clamped)
+    let inv_scale: f64 = std.f64.exp2(-clamped)
+    FloatPointAdapter { origin_x: ox, origin_y: oy, scale, inv_scale }
+}
+
+@inline
+pub fn FloatPointAdapter.float_to_int(a: FloatPointAdapter, p: FloatPoint) -> IntPoint {
+    let ix: i32 = std.f64.round((p.x - a.origin_x) * a.scale).to_i32_sat()
+    let iy: i32 = std.f64.round((p.y - a.origin_y) * a.scale).to_i32_sat()
+    IntPoint.new(ix, iy)
+}
+
+@inline
+pub fn FloatPointAdapter.int_to_float(a: FloatPointAdapter, p: IntPoint) -> FloatPoint {
+    FloatPoint.new(
+        a.origin_x + p.x.to_f64() * a.inv_scale,
+        a.origin_y + p.y.to_f64() * a.inv_scale,
+    )
+}
+
+/// Floating-point polygon boolean overlay engine backed by exact integer `Overlay`.
+pub struct FloatOverlay {
+    pub options: IntOverlayOptions,
+    priv subj: Vec<FloatContour>,
+    priv clip: Vec<FloatContour>,
+    priv fixed_adapter: Option<FloatPointAdapter>,
+}
+
+pub fn FloatOverlay.new() -> FloatOverlay {
+    FloatOverlay {
+        options: IntOverlayOptions.default(),
+        subj: Vec.new<FloatContour>(),
+        clip: Vec.new<FloatContour>(),
+        fixed_adapter: .None,
+    }
+}
+
+pub fn FloatOverlay.with_adapter(adapter: FloatPointAdapter) -> FloatOverlay {
+    FloatOverlay {
+        options: IntOverlayOptions.default(),
+        subj: Vec.new<FloatContour>(),
+        clip: Vec.new<FloatContour>(),
+        fixed_adapter: .Some(adapter),
+    }
+}
+
+pub fn FloatOverlay.add_contour(mut fo: FloatOverlay, pts: [FloatPoint], shape_type: ShapeType) {
+    let copy: Vec<FloatPoint> = Vec.with_capacity<FloatPoint>(pts.len)
+    for i in 0u64..pts.len {
+        copy.push(pts[i])
+    }
+    match shape_type {
+        .Subject => fo.subj.push(FloatContour.from_points(move copy)),
+        .Clip => fo.clip.push(FloatContour.from_points(move copy)),
+    }
+}
+
+pub fn FloatOverlay.add_shape(mut fo: FloatOverlay, shape: FloatShape, shape_type: ShapeType) {
+    for i in 0u64..shape.contours.len() {
+        fo.add_contour(shape.contours[i].points.view_of(), shape_type)
+    }
+}
+
+priv fn FloatOverlay.compute_adapter(fo: FloatOverlay) -> FloatPointAdapter {
+    if fo.fixed_adapter is .Some(a) {
+        return a
+    }
+    let has_pt: bool = false
+    let min_x: f64 = 0.0
+    let max_x: f64 = 0.0
+    let min_y: f64 = 0.0
+    let max_y: f64 = 0.0
+
+    for ci in 0u64..fo.subj.len() {
+        let pts: [FloatPoint] = fo.subj[ci].points.view_of()
+        for pi in 0u64..pts.len {
+            let p: FloatPoint = pts[pi]
+            if !has_pt {
+                min_x = p.x
+                max_x = p.x
+                min_y = p.y
+                max_y = p.y
+                has_pt = true
+            } else {
+                if p.x < min_x { min_x = p.x }
+                if p.x > max_x { max_x = p.x }
+                if p.y < min_y { min_y = p.y }
+                if p.y > max_y { max_y = p.y }
+            }
+        }
+    }
+    for ci in 0u64..fo.clip.len() {
+        let pts: [FloatPoint] = fo.clip[ci].points.view_of()
+        for pi in 0u64..pts.len {
+            let p: FloatPoint = pts[pi]
+            if !has_pt {
+                min_x = p.x
+                max_x = p.x
+                min_y = p.y
+                max_y = p.y
+                has_pt = true
+            } else {
+                if p.x < min_x { min_x = p.x }
+                if p.x > max_x { max_x = p.x }
+                if p.y < min_y { min_y = p.y }
+                if p.y > max_y { max_y = p.y }
+            }
+        }
+    }
+    FloatPointAdapter.from_bounds(min_x, max_x, min_y, max_y)
+}
+
+/// Executes a floating-point boolean operation and returns unquantized `Vec<FloatShape>`.
+pub fn FloatOverlay.overlay(fo: FloatOverlay, overlay_rule: OverlayRule, fill_rule: FillRule) -> Vec<FloatShape> {
+    let adapter: FloatPointAdapter = fo.compute_adapter()
+    let ov: Overlay = Overlay.with_options(32u64, fo.options)
+    let tmp: Vec<IntPoint> = Vec.new<IntPoint>()
+
+    for ci in 0u64..fo.subj.len() {
+        tmp.clear()
+        let pts: [FloatPoint] = fo.subj[ci].points.view_of()
+        for pi in 0u64..pts.len {
+            tmp.push(adapter.float_to_int(pts[pi]))
+        }
+        ov.add_contour(tmp.view_of(), .Subject)
+    }
+    for ci in 0u64..fo.clip.len() {
+        tmp.clear()
+        let pts: [FloatPoint] = fo.clip[ci].points.view_of()
+        for pi in 0u64..pts.len {
+            tmp.push(adapter.float_to_int(pts[pi]))
+        }
+        ov.add_contour(tmp.view_of(), .Clip)
+    }
+
+    let int_shapes: Vec<IntShape> = ov.overlay(overlay_rule, fill_rule)
+    let out: Vec<FloatShape> = Vec.with_capacity<FloatShape>(int_shapes.len())
+    for si in 0u64..int_shapes.len() {
+        let cs: Vec<FloatContour> = Vec.with_capacity<FloatContour>(int_shapes[si].contours.len())
+        for ci in 0u64..int_shapes[si].contours.len() {
+            let ipts: [IntPoint] = int_shapes[si].contours[ci].points.view_of()
+            let fpts: Vec<FloatPoint> = Vec.with_capacity<FloatPoint>(ipts.len)
+            for pi in 0u64..ipts.len {
+                fpts.push(adapter.int_to_float(ipts[pi]))
+            }
+            cs.push(FloatContour.from_points(move fpts))
+        }
+        out.push(FloatShape { contours: cs })
+    }
+    out
+}
+
+/// One-shot floating-point boolean operation on `FloatShape` slices.
+pub fn float_overlay(
+    subj: [FloatShape],
+    clip: [FloatShape],
+    fill_rule: FillRule,
+    overlay_rule: OverlayRule,
+) -> Vec<FloatShape> {
+    let ov: FloatOverlay = FloatOverlay.new()
+    for i in 0u64..subj.len { ov.add_shape(subj[i], .Subject) }
+    for i in 0u64..clip.len { ov.add_shape(clip[i], .Clip) }
+    ov.overlay(overlay_rule, fill_rule)
+}

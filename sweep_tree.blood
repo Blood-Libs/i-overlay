@@ -1,0 +1,379 @@
+/// Active sweep-line segment order structures:
+/// - `ScanList`: cache-local unsorted array with lazy swap-remove expiration (small N).
+/// - `SweepTree`: array-backed AVL tree + binary min-heap on `seg.b.x` expiration
+///   giving strict O(log A) queries/inserts/deletes with zero expired-node hazards.
+namespace i_overlay
+
+priv const TREE_NIL: u32 = 0xffff_ffffu32
+
+@derive(Copy, Eq, Default)
+priv struct ScanEntry {
+    priv seg: XSegment = XSegment { a: IntPoint.ZERO, b: IntPoint.ZERO },
+    priv payload: u64 = 0u64,
+}
+
+/// Fast flat scan-line list for small active segment sets.
+pub struct ScanList {
+    priv items: Vec<ScanEntry>,
+}
+
+pub fn ScanList.with_capacity(cap: u64) -> ScanList {
+    ScanList { items: Vec.with_capacity<ScanEntry>(cap) }
+}
+
+pub fn ScanList.insert(mut sl: ScanList, seg: XSegment, payload: u64) {
+    sl.items.push(ScanEntry { seg, payload })
+}
+
+/// Expires segments with `b.x <= p.x` and returns the payload of the highest
+/// active segment strictly below `p` (or `default_val` if none).
+pub fn ScanList.find_under_point(mut sl: ScanList, p: IntPoint, default_val: u64) -> u64 {
+    let has_best: bool = false
+    let best_seg: XSegment = XSegment { a: IntPoint.ZERO, b: IntPoint.ZERO }
+    let best_val: u64 = default_val
+    let i: u64 = 0u64
+    while i < sl.items.len() {
+        let entry: ScanEntry = sl.items[i]
+        if entry.seg.b.x <= p.x {
+            let last_idx: u64 = sl.items.len() - 1u64
+            sl.items[i] = sl.items[last_idx]
+            let _ = sl.items.pop() ?? entry
+            continue
+        }
+        if entry.seg.min_y() <= p.y && vseg_under_point(entry.seg, p) == .Less {
+            if !has_best || vseg_cmp(best_seg, entry.seg) == .Less {
+                best_seg = entry.seg
+                best_val = entry.payload
+                has_best = true
+            }
+        }
+        i += 1u64
+    }
+    best_val
+}
+
+/// Expires segments with `b.x <= target.a.x` and returns the payload of the
+/// highest active segment strictly below `target` (or `default_val` if none).
+pub fn ScanList.find_under_segment(mut sl: ScanList, target: XSegment, default_val: u64) -> u64 {
+    let has_best: bool = false
+    let best_seg: XSegment = XSegment { a: IntPoint.ZERO, b: IntPoint.ZERO }
+    let best_val: u64 = default_val
+    let i: u64 = 0u64
+    while i < sl.items.len() {
+        let entry: ScanEntry = sl.items[i]
+        if entry.seg.b.x <= target.a.x {
+            let last_idx: u64 = sl.items.len() - 1u64
+            sl.items[i] = sl.items[last_idx]
+            let _ = sl.items.pop() ?? entry
+            continue
+        }
+        if vseg_cmp(entry.seg, target) == .Less {
+            if !has_best || vseg_cmp(best_seg, entry.seg) == .Less {
+                best_seg = entry.seg
+                best_val = entry.payload
+                has_best = true
+            }
+        }
+        i += 1u64
+    }
+    best_val
+}
+
+@derive(Copy, Eq, Default)
+priv struct AvlNode {
+    priv seg: XSegment = XSegment { a: IntPoint.ZERO, b: IntPoint.ZERO },
+    priv payload: u64 = 0u64,
+    priv left: u32 = TREE_NIL,
+    priv right: u32 = TREE_NIL,
+    priv parent: u32 = TREE_NIL,
+    priv height: u8 = 1u8,
+}
+
+@derive(Copy, Eq, Default)
+priv struct ExpHeapItem {
+    priv exp_x: i32 = 0i32,
+    priv node: u32 = 0u32,
+}
+
+/// Array-backed AVL tree paired with an expiration min-heap on `seg.b.x`.
+pub struct SweepTree {
+    priv nodes: Vec<AvlNode>,
+    priv free_list: Vec<u32>,
+    priv heap: Vec<ExpHeapItem>,
+    priv root: u32,
+}
+
+pub fn SweepTree.with_capacity(cap: u64) -> SweepTree {
+    SweepTree {
+        nodes: Vec.with_capacity<AvlNode>(cap),
+        free_list: Vec.new<u32>(),
+        heap: Vec.with_capacity<ExpHeapItem>(cap),
+        root: TREE_NIL,
+    }
+}
+
+priv fn SweepTree.heap_push(mut t: SweepTree, item: ExpHeapItem) {
+    let idx: u64 = t.heap.len()
+    t.heap.push(item)
+    while idx > 0u64 {
+        let p: u64 = (idx - 1u64) >> 1u64
+        if t.heap[p].exp_x <= t.heap[idx].exp_x {
+            break
+        }
+        let tmp: ExpHeapItem = t.heap[p]
+        t.heap[p] = t.heap[idx]
+        t.heap[idx] = tmp
+        idx = p
+    }
+}
+
+priv fn SweepTree.heap_pop(mut t: SweepTree) -> ExpHeapItem {
+    let top: ExpHeapItem = t.heap[0u64]
+    let last_idx: u64 = t.heap.len() - 1u64
+    let last: ExpHeapItem = t.heap[last_idx]
+    let _ = t.heap.pop() ?? top
+    if last_idx == 0u64 {
+        return top
+    }
+    t.heap[0u64] = last
+    let n: u64 = t.heap.len()
+    let idx: u64 = 0u64
+    while true {
+        let l: u64 = (idx << 1u64) + 1u64
+        if l >= n {
+            break
+        }
+        let r: u64 = l + 1u64
+        let sm: u64 = if r < n && t.heap[r].exp_x < t.heap[l].exp_x { r } else { l }
+        if t.heap[idx].exp_x <= t.heap[sm].exp_x {
+            break
+        }
+        let tmp: ExpHeapItem = t.heap[idx]
+        t.heap[idx] = t.heap[sm]
+        t.heap[sm] = tmp
+        idx = sm
+    }
+    top
+}
+
+@inline
+priv fn SweepTree.node_height(t: SweepTree, id: u32) -> i32 {
+    if id == TREE_NIL { 0i32 } else { t.nodes[id.to_u64()].height.to_i32() }
+}
+
+@inline
+priv fn SweepTree.update_height(mut t: SweepTree, id: u32) {
+    let lh: i32 = t.node_height(t.nodes[id.to_u64()].left)
+    let rh: i32 = t.node_height(t.nodes[id.to_u64()].right)
+    let h: i32 = (if lh > rh { lh } else { rh }) + 1i32
+    t.nodes[id.to_u64()].height = h.to_u8()
+}
+
+@inline
+priv fn SweepTree.balance_factor(t: SweepTree, id: u32) -> i32 {
+    let n: AvlNode = t.nodes[id.to_u64()]
+    t.node_height(n.left) - t.node_height(n.right)
+}
+
+priv fn SweepTree.transplant(mut t: SweepTree, u: u32, v: u32) {
+    let p: u32 = t.nodes[u.to_u64()].parent
+    if p == TREE_NIL {
+        t.root = v
+    } else if t.nodes[p.to_u64()].left == u {
+        t.nodes[p.to_u64()].left = v
+    } else {
+        t.nodes[p.to_u64()].right = v
+    }
+    if v != TREE_NIL {
+        t.nodes[v.to_u64()].parent = p
+    }
+}
+
+priv fn SweepTree.rotate_left(mut t: SweepTree, x: u32) -> u32 {
+    let r: u32 = t.nodes[x.to_u64()].right
+    let rl: u32 = t.nodes[r.to_u64()].left
+    t.nodes[x.to_u64()].right = rl
+    if rl != TREE_NIL {
+        t.nodes[rl.to_u64()].parent = x
+    }
+    t.transplant(x, r)
+    t.nodes[r.to_u64()].left = x
+    t.nodes[x.to_u64()].parent = r
+    t.update_height(x)
+    t.update_height(r)
+    r
+}
+
+priv fn SweepTree.rotate_right(mut t: SweepTree, x: u32) -> u32 {
+    let l: u32 = t.nodes[x.to_u64()].left
+    let lr: u32 = t.nodes[l.to_u64()].right
+    t.nodes[x.to_u64()].left = lr
+    if lr != TREE_NIL {
+        t.nodes[lr.to_u64()].parent = x
+    }
+    t.transplant(x, l)
+    t.nodes[l.to_u64()].right = x
+    t.nodes[x.to_u64()].parent = l
+    t.update_height(x)
+    t.update_height(l)
+    l
+}
+
+priv fn SweepTree.rebalance_up(mut t: SweepTree, start: u32) {
+    let cur: u32 = start
+    while cur != TREE_NIL {
+        t.update_height(cur)
+        let bf: i32 = t.balance_factor(cur)
+        if bf > 1i32 {
+            let l: u32 = t.nodes[cur.to_u64()].left
+            if t.balance_factor(l) < 0i32 {
+                let _ = t.rotate_left(l)
+            }
+            cur = t.rotate_right(cur)
+        } else if bf < -1i32 {
+            let r: u32 = t.nodes[cur.to_u64()].right
+            if t.balance_factor(r) > 0i32 {
+                let _ = t.rotate_right(r)
+            }
+            cur = t.rotate_left(cur)
+        }
+        cur = t.nodes[cur.to_u64()].parent
+    }
+}
+
+priv fn SweepTree.delete_node(mut t: SweepTree, z: u32) {
+    let zn: AvlNode = t.nodes[z.to_u64()]
+    let rebal: u32 = TREE_NIL
+    if zn.left == TREE_NIL {
+        rebal = zn.parent
+        t.transplant(z, zn.right)
+    } else if zn.right == TREE_NIL {
+        rebal = zn.parent
+        t.transplant(z, zn.left)
+    } else {
+        let y: u32 = zn.right
+        while t.nodes[y.to_u64()].left != TREE_NIL {
+            y = t.nodes[y.to_u64()].left
+        }
+        let y_right: u32 = t.nodes[y.to_u64()].right
+        if y == zn.right {
+            t.transplant(z, y)
+            t.nodes[y.to_u64()].left = zn.left
+            t.nodes[zn.left.to_u64()].parent = y
+            rebal = y
+        } else {
+            let yp: u32 = t.nodes[y.to_u64()].parent
+            t.nodes[yp.to_u64()].left = y_right
+            if y_right != TREE_NIL {
+                t.nodes[y_right.to_u64()].parent = yp
+            }
+            t.transplant(z, y)
+            t.nodes[y.to_u64()].left = zn.left
+            t.nodes[zn.left.to_u64()].parent = y
+            t.nodes[y.to_u64()].right = zn.right
+            t.nodes[zn.right.to_u64()].parent = y
+            rebal = yp
+        }
+    }
+    t.free_list.push(z)
+    t.rebalance_up(rebal)
+}
+
+/// Removes all active segments with `seg.b.x <= x`.
+pub fn SweepTree.expire_le(mut t: SweepTree, x: i32) {
+    while t.heap.len() > 0u64 && t.heap[0u64].exp_x <= x {
+        let item: ExpHeapItem = t.heap_pop()
+        t.delete_node(item.node)
+    }
+}
+
+/// Inserts an active segment into the AVL tree and expiration heap.
+pub fn SweepTree.insert(mut t: SweepTree, seg: XSegment, payload: u64) {
+    let id: u32 = match t.free_list.try_pop() {
+        .Some(fid) => {
+            t.nodes[fid.to_u64()] = AvlNode {
+                seg,
+                payload,
+                left: TREE_NIL,
+                right: TREE_NIL,
+                parent: TREE_NIL,
+                height: 1u8,
+            }
+            fid
+        }
+        .None => {
+            let nid: u32 = t.nodes.len().to_u32()
+            t.nodes.push(AvlNode {
+                seg,
+                payload,
+                left: TREE_NIL,
+                right: TREE_NIL,
+                parent: TREE_NIL,
+                height: 1u8,
+            })
+            nid
+        }
+    }
+    t.heap_push(ExpHeapItem { exp_x: seg.b.x, node: id })
+
+    if t.root == TREE_NIL {
+        t.root = id
+        return
+    }
+    let cur: u32 = t.root
+    let parent: u32 = TREE_NIL
+    let go_left: bool = false
+    while cur != TREE_NIL {
+        parent = cur
+        if vseg_cmp(seg, t.nodes[cur.to_u64()].seg) == .Less {
+            cur = t.nodes[cur.to_u64()].left
+            go_left = true
+        } else {
+            cur = t.nodes[cur.to_u64()].right
+            go_left = false
+        }
+    }
+    t.nodes[id.to_u64()].parent = parent
+    if go_left {
+        t.nodes[parent.to_u64()].left = id
+    } else {
+        t.nodes[parent.to_u64()].right = id
+    }
+    t.rebalance_up(parent)
+}
+
+/// Expires segments with `b.x <= p.x` and finds the payload of the highest
+/// active segment strictly below `p` (or `default_val`).
+pub fn SweepTree.find_under_point(mut t: SweepTree, p: IntPoint, default_val: u64) -> u64 {
+    t.expire_le(p.x)
+    let cur: u32 = t.root
+    let best: u64 = default_val
+    while cur != TREE_NIL {
+        let n: AvlNode = t.nodes[cur.to_u64()]
+        if vseg_under_point(n.seg, p) == .Less {
+            best = n.payload
+            cur = n.right
+        } else {
+            cur = n.left
+        }
+    }
+    best
+}
+
+/// Expires segments with `b.x <= target.a.x` and finds the payload of the
+/// highest active segment strictly below `target` (or `default_val`).
+pub fn SweepTree.find_under_segment(mut t: SweepTree, target: XSegment, default_val: u64) -> u64 {
+    t.expire_le(target.a.x)
+    let cur: u32 = t.root
+    let best: u64 = default_val
+    while cur != TREE_NIL {
+        let n: AvlNode = t.nodes[cur.to_u64()]
+        if vseg_cmp(n.seg, target) == .Less {
+            best = n.payload
+            cur = n.right
+        } else {
+            cur = n.left
+        }
+    }
+    best
+}

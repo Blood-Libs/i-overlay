@@ -1,0 +1,454 @@
+/// Overlay graph construction, sharpest-turn contour extraction, collinear
+/// output cleanup, and sweep-line hole-to-outer-shape binding.
+namespace i_overlay
+
+@derive(Copy, Eq, Default)
+pub struct OverlayLink {
+    pub a: IntPoint = IntPoint.ZERO,
+    pub b: IntPoint = IntPoint.ZERO,
+    pub a_id: u32 = 0u32,
+    pub b_id: u32 = 0u32,
+    pub fill: u8 = 0u8,
+}
+
+@inline
+priv fn OverlayLink.other_id(l: OverlayLink, node_id: u32) -> u32 {
+    if l.a_id == node_id { l.b_id } else { l.a_id }
+}
+
+@inline
+priv fn OverlayLink.other_point(l: OverlayLink, node_id: u32) -> IntPoint {
+    if l.a_id == node_id { l.b } else { l.a }
+}
+
+@derive(Copy, Eq, Default)
+pub struct OverlayNode {
+    pub start: u32 = 0u32,
+    pub len: u32 = 0u32,
+    pub b0: u32 = 0u32,
+    pub b1: u32 = 0u32,
+}
+
+/// Preprocessed planar boolean graph supporting multi-rule contour extraction.
+pub struct OverlayGraph {
+    pub links: Vec<OverlayLink>,
+    pub nodes: Vec<OverlayNode>,
+    pub adj: Vec<u32>,
+    pub options: IntOverlayOptions,
+}
+
+/// Returns `true` iff the graph contains at least one boundary link for `rule`.
+pub fn OverlayGraph.has_any_links(g: OverlayGraph, rule: OverlayRule) -> bool {
+    for i in 0u64..g.links.len() {
+        if apply_overlay_rule(rule, g.links[i].fill) {
+            return true
+        }
+    }
+    false
+}
+
+@derive(Copy, Eq, Default)
+priv struct LinkEnd {
+    priv index: u32 = 0u32,
+    priv point: IntPoint = IntPoint.ZERO,
+}
+
+impl std.Ord for LinkEnd {
+    @inline
+    fn cmp(u: Self, v: Self) -> Ordering {
+        let c: Ordering = std.Ord.cmp(u.point, v.point)
+        if c != .Equal { c } else if u.index < v.index { .Less } else if u.index > v.index { .Greater } else { .Equal }
+    }
+
+    @inline
+    fn unordered(_v: Self) -> bool { false }
+}
+
+/// Builds an `OverlayGraph` from planar sorted segments and their fill masks.
+/// If `filter_rule` is `.Some(r)`, only segments matching `r` are included.
+pub fn build_overlay_graph(
+    segs: [Segment],
+    fills: [u8],
+    options: IntOverlayOptions,
+    filter_rule: Option<OverlayRule>,
+) -> OverlayGraph {
+    let n: u64 = segs.len
+    let links: Vec<OverlayLink> = Vec.with_capacity<OverlayLink>(n)
+    for i in 0u64..n {
+        let f: u8 = fills[i]
+        let keep: bool = match filter_rule {
+            .Some(r) => apply_overlay_rule(r, f),
+            .None => true,
+        }
+        if keep {
+            links.push(OverlayLink {
+                a: segs[i].seg.a,
+                b: segs[i].seg.b,
+                a_id: 0u32,
+                b_id: 0u32,
+                fill: f,
+            })
+        }
+    }
+
+    let ln: u64 = links.len()
+    let nodes: Vec<OverlayNode> = Vec.with_capacity<OverlayNode>(ln)
+    let adj: Vec<u32> = Vec.new<u32>()
+    if ln == 0u64 {
+        return OverlayGraph { links, nodes, adj, options }
+    }
+
+    let ends: Vec<LinkEnd> = Vec.with_capacity<LinkEnd>(ln)
+    for i in 0u64..ln {
+        ends.push(LinkEnd { index: i.to_u32(), point: links[i].b })
+    }
+    ends.sort_unstable()
+
+    let tmp_idx: Vec<u32> = Vec.with_capacity<u32>(8u64)
+    let ai: u64 = 0u64
+    let bi: u64 = 0u64
+
+    while ai < ln || bi < ln {
+        tmp_idx.clear()
+        let a_cnt: u64 = 0u64
+        let next_ai: u64 = ai
+        let a_pt: IntPoint = IntPoint.ZERO
+        if ai < ln {
+            a_pt = links[ai].a
+            next_ai = ai + 1u64
+            while next_ai < ln && links[next_ai].a == a_pt {
+                next_ai += 1u64
+            }
+            a_cnt = next_ai - ai
+        }
+        let b_cnt: u64 = 0u64
+        let next_bi: u64 = bi
+        let b_pt: IntPoint = IntPoint.ZERO
+        if bi < ln {
+            b_pt = ends[bi].point
+            next_bi = bi + 1u64
+            while next_bi < ln && ends[next_bi].point == b_pt {
+                next_bi += 1u64
+            }
+            b_cnt = next_bi - bi
+        }
+
+        let take_a: bool = false
+        let take_b: bool = false
+        if a_cnt > 0u64 && b_cnt > 0u64 {
+            if a_pt == b_pt {
+                take_a = true
+                take_b = true
+            } else if a_pt < b_pt {
+                take_a = true
+            } else {
+                take_b = true
+            }
+        } else if a_cnt > 0u64 {
+            take_a = true
+        } else if b_cnt > 0u64 {
+            take_b = true
+        } else {
+            break
+        }
+
+        let node_id: u32 = nodes.len().to_u32()
+        if take_a {
+            for k in ai..next_ai {
+                links[k].a_id = node_id
+                tmp_idx.push(k.to_u32())
+            }
+            ai = next_ai
+        }
+        if take_b {
+            for k in bi..next_bi {
+                let l_idx: u32 = ends[k].index
+                links[l_idx.to_u64()].b_id = node_id
+                tmp_idx.push(l_idx)
+            }
+            bi = next_bi
+        }
+
+        if tmp_idx.len() == 2u64 {
+            nodes.push(OverlayNode { start: 0u32, len: 2u32, b0: tmp_idx[0u64], b1: tmp_idx[1u64] })
+        } else {
+            let start: u32 = adj.len().to_u32()
+            let cnt: u32 = tmp_idx.len().to_u32()
+            for k in 0u64..tmp_idx.len() {
+                adj.push(tmp_idx[k])
+            }
+            nodes.push(OverlayNode { start, len: cnt, b0: 0u32, b1: 0u32 })
+        }
+    }
+
+    OverlayGraph { links, nodes, adj, options }
+}
+
+@derive(Copy)
+priv struct NearestVec {
+    priv c: IntPoint,
+    priv vax: i64,
+    priv vay: i64,
+    priv vbx: i64,
+    priv vby: i64,
+    priv ab_more_180: bool,
+    priv best_id: u32,
+    priv cw: bool,
+}
+
+priv fn NearestVec.new(c: IntPoint, a: IntPoint, b: IntPoint, best_id: u32, cw: bool) -> NearestVec {
+    let vax: i64 = a.x.to_i64() - c.x.to_i64()
+    let vay: i64 = a.y.to_i64() - c.y.to_i64()
+    let vbx: i64 = b.x.to_i64() - c.x.to_i64()
+    let vby: i64 = b.y.to_i64() - c.y.to_i64()
+    let s: i32 = cross_i64(vax, vay, vbx, vby).signum()
+    let ab_more: bool = if cw { s >= 0i32 } else { s <= 0i32 }
+    NearestVec { c, vax, vay, vbx, vby, ab_more_180: ab_more, best_id, cw }
+}
+
+priv fn NearestVec.add(mut nv: NearestVec, p: IntPoint, id: u32) {
+    let vpx: i64 = p.x.to_i64() - nv.c.x.to_i64()
+    let vpy: i64 = p.y.to_i64() - nv.c.y.to_i64()
+    let sa: i32 = cross_i64(nv.vax, nv.vay, vpx, vpy).signum()
+    let ap_more: bool = if nv.cw { sa >= 0i32 } else { sa <= 0i32 }
+    if nv.ab_more_180 == ap_more {
+        let sb: i32 = cross_i64(vpx, vpy, nv.vbx, nv.vby).signum()
+        let better: bool = if nv.cw { sb < 0i32 } else { sb > 0i32 }
+        if better {
+            nv.vbx = vpx
+            nv.vby = vpy
+            nv.best_id = id
+        }
+    } else if nv.ab_more_180 {
+        nv.ab_more_180 = false
+        nv.vbx = vpx
+        nv.vby = vpy
+        nv.best_id = id
+    }
+}
+
+priv fn find_left_top_link(g: OverlayGraph, link_index: u32, visited: [u8]) -> u32 {
+    let top: OverlayLink = g.links[link_index.to_u64()]
+    let node_id: u32 = top.a_id
+    let node: OverlayNode = g.nodes[node_id.to_u64()]
+    if node.len == 2u32 {
+        let l0: OverlayLink = g.links[node.b0.to_u64()]
+        let l1: OverlayLink = g.links[node.b1.to_u64()]
+        if l0.a_id == node_id && l1.a_id == node_id && visited[node.b0.to_u64()] == 0u8 && visited[node.b1.to_u64()] == 0u8 {
+            return if is_clockwise_tri(l0.a, l0.b, l1.b) { node.b0 } else { node.b1 }
+        }
+        return link_index
+    }
+    let best_idx: u32 = link_index
+    let best_b: IntPoint = top.b
+    let start: u64 = node.start.to_u64()
+    let end: u64 = start + node.len.to_u64()
+    for k in start..end {
+        let idx: u32 = g.adj[k]
+        if idx == link_index || visited[idx.to_u64()] != 0u8 {
+            continue
+        }
+        let cand: OverlayLink = g.links[idx.to_u64()]
+        if cand.a_id != node_id {
+            continue
+        }
+        if !is_clockwise_tri(top.a, best_b, cand.b) {
+            best_idx = idx
+            best_b = cand.b
+        }
+    }
+    best_idx
+}
+
+priv fn next_link(g: OverlayGraph, link_id: u32, node_id: u32, cw: bool, visited: [u8]) -> u32 {
+    let node: OverlayNode = g.nodes[node_id.to_u64()]
+    if node.len == 2u32 {
+        return if node.b0 == link_id { node.b1 } else { node.b0 }
+    }
+    let start: u64 = node.start.to_u64()
+    let end: u64 = start + node.len.to_u64()
+    let first_idx: u32 = 0xffff_ffffu32
+    let second_idx: u32 = 0xffff_ffffu32
+    let pos: u64 = end
+    for k in start..end {
+        let li: u32 = g.adj[k]
+        if visited[li.to_u64()] == 0u8 {
+            if first_idx == 0xffff_ffffu32 {
+                first_idx = li
+            } else {
+                second_idx = li
+                pos = k + 1u64
+                break
+            }
+        }
+    }
+    if first_idx == 0xffff_ffffu32 {
+        return link_id
+    }
+    if second_idx == 0xffff_ffffu32 {
+        return first_idx
+    }
+    let target: OverlayLink = g.links[link_id.to_u64()]
+    let c: IntPoint = if target.a_id == node_id { target.a } else { target.b }
+    let a: IntPoint = target.other_point(node_id)
+    let b: IntPoint = g.links[first_idx.to_u64()].other_point(node_id)
+    let solver: NearestVec = NearestVec.new(c, a, b, first_idx, cw)
+    solver.add(g.links[second_idx.to_u64()].other_point(node_id), second_idx)
+    for k in pos..end {
+        let li: u32 = g.adj[k]
+        if visited[li.to_u64()] == 0u8 {
+            solver.add(g.links[li.to_u64()].other_point(node_id), li)
+        }
+    }
+    solver.best_id
+}
+
+/// Removes consecutive duplicate vertices and cyclic collinear vertices from `pts`.
+pub fn simplify_contour_points(pts: [IntPoint]) -> Vec<IntPoint> {
+    let n: u64 = pts.len
+    let out: Vec<IntPoint> = Vec.with_capacity<IntPoint>(n)
+    if n < 3u64 {
+        return out
+    }
+    for i in 0u64..n {
+        let p: IntPoint = pts[i]
+        if out.len() > 0u64 && out[out.len() - 1u64] == p {
+            continue
+        }
+        while out.len() >= 2u64 {
+            let l: u64 = out.len()
+            if orient(out[l - 2u64], out[l - 1u64], p) == 0i32 {
+                let _ = out.pop() ?? p
+            } else {
+                break
+            }
+        }
+        if out.len() == 0u64 || out[out.len() - 1u64] != p {
+            out.push(p)
+        }
+    }
+    // Clean cyclic wrap-around duplicates and collinear endpoints in O(n).
+    let head: u64 = 0u64
+    let tail: u64 = out.len()
+    while tail - head >= 3u64 {
+        let last: u64 = tail - 1u64
+        if out[last] == out[head] || orient(out[last - 1u64], out[last], out[head]) == 0i32 {
+            tail -= 1u64
+        } else if orient(out[last], out[head], out[head + 1u64]) == 0i32 {
+            head += 1u64
+        } else {
+            break
+        }
+    }
+    let rem: u64 = tail - head
+    if rem < 3u64 {
+        out.clear()
+        return out
+    }
+    if head > 0u64 {
+        let trimmed: Vec<IntPoint> = Vec.with_capacity<IntPoint>(rem)
+        for i in head..tail {
+            trimmed.push(out[i])
+        }
+        return trimmed
+    }
+    out.truncate(rem)
+    out
+}
+
+/// Extracts all boolean shapes (`outer + holes`) from `graph` under `overlay_rule`.
+pub fn OverlayGraph.extract_shapes(g: OverlayGraph, overlay_rule: OverlayRule) -> Vec<IntShape> {
+    let ln: u64 = g.links.len()
+    let shapes: Vec<IntShape> = Vec.new<IntShape>()
+    if ln == 0u64 {
+        return shapes
+    }
+
+    let visited: Vec<u8> = Vec.with_capacity<u8>(ln)
+    for i in 0u64..ln {
+        visited.push(if apply_overlay_rule(overlay_rule, g.links[i].fill) { 0u8 } else { 1u8 })
+    }
+
+    let clockwise: bool = g.options.output_direction == .Clockwise
+    let holes: Vec<IntContour> = Vec.new<IntContour>()
+    let pts: Vec<IntPoint> = Vec.with_capacity<IntPoint>(16u64)
+
+    let link_idx: u64 = 0u64
+    while link_idx < ln {
+        if visited[link_idx] != 0u8 {
+            link_idx += 1u64
+            continue
+        }
+        let start_link_id: u32 = find_left_top_link(g, link_idx.to_u32(), visited.view_of())
+        let start_link: OverlayLink = g.links[start_link_id.to_u64()]
+        let is_hole: bool = overlay_rule_is_fill_top(overlay_rule, start_link.fill)
+        let dir_cw: bool = is_hole == clockwise
+
+        let begin_pt: IntPoint = if dir_cw { start_link.b } else { start_link.a }
+        let node_id: u32 = if dir_cw { start_link.a_id } else { start_link.b_id }
+        let last_node_id: u32 = if dir_cw { start_link.b_id } else { start_link.a_id }
+
+        let cur_link: u32 = start_link_id
+        visited[cur_link.to_u64()] = 2u8
+        pts.clear()
+        pts.push(begin_pt)
+
+        let last_link: u32 = next_link(g, cur_link, last_node_id, !dir_cw, visited.view_of())
+        let guard: u64 = 0u64
+        while cur_link != last_link && guard <= ln {
+            guard += 1u64
+            cur_link = next_link(g, cur_link, node_id, dir_cw, visited.view_of())
+            let lk: OverlayLink = g.links[cur_link.to_u64()]
+            if lk.a_id == node_id {
+                pts.push(lk.a)
+                node_id = lk.b_id
+            } else {
+                pts.push(lk.b)
+                node_id = lk.a_id
+            }
+            visited[cur_link.to_u64()] = 2u8
+        }
+
+        if pts.len() < 3u64 {
+            link_idx += 1u64
+            continue
+        }
+        if g.options.min_output_area > 0u64 {
+            let abs_a: u64 = contour_area2(pts.view_of()).unsigned_abs() >> 1u64
+            if abs_a < g.options.min_output_area {
+                link_idx += 1u64
+                continue
+            }
+        }
+
+        let contour: IntContour = IntContour.from_slice(pts.view_of())
+        if is_hole {
+            holes.push(move contour)
+        } else {
+            shapes.push(IntShape.from_outer(move contour))
+        }
+    }
+
+    bind_holes(mut shapes, move holes, clockwise)
+
+    if !g.options.preserve_output_collinear {
+        let out_shapes: Vec<IntShape> = Vec.with_capacity<IntShape>(shapes.len())
+        for si in 0u64..shapes.len() {
+            let outer_pts: Vec<IntPoint> = simplify_contour_points(shapes[si].contours[0u64].points.view_of())
+            if outer_pts.len() < 3u64 {
+                continue
+            }
+            let cs: Vec<IntContour> = Vec.with_capacity<IntContour>(shapes[si].contours.len())
+            cs.push(IntContour.from_points(move outer_pts))
+            for hi in 1u64..shapes[si].contours.len() {
+                let h_pts: Vec<IntPoint> = simplify_contour_points(shapes[si].contours[hi].points.view_of())
+                if h_pts.len() >= 3u64 {
+                    cs.push(IntContour.from_points(move h_pts))
+                }
+            }
+            out_shapes.push(IntShape.from_contours(move cs))
+        }
+        return out_shapes
+    }
+    shapes
+}

@@ -1,0 +1,166 @@
+/// Sweep-line winding-number propagation and fill/overlay rule classification
+/// across all 4 `FillRule`s and all 7 `OverlayRule`s.
+namespace i_overlay
+
+@inline
+priv fn pack_count(c: ShapeCount) -> u64 {
+    c.subj.cast_unsigned().to_u64() | (c.clip.cast_unsigned().to_u64() << 32u64)
+}
+
+@inline
+priv fn unpack_count(bits: u64) -> ShapeCount {
+    ShapeCount {
+        subj: (bits & 0xffff_ffffu64).to_u32().to_i32(),
+        clip: (bits >> 32u64).to_u32().to_i32(),
+    }
+}
+
+/// Evaluates winding transition across an edge carrying delta `this` above
+/// bottom winding count `bot`, returning `(top_count, segment_fill_mask)`.
+/// Zero heap allocations.
+@inline
+pub fn apply_fill_rule(rule: FillRule, this: ShapeCount, bot: ShapeCount) -> (ShapeCount, u8) {
+    let top: ShapeCount = bot.add(this)
+    let fill: u8 = match rule {
+        .EvenOdd => {
+            let st: u8 = (top.subj & 1i32).to_u8()
+            let sb: u8 = (bot.subj & 1i32).to_u8()
+            let ct: u8 = (top.clip & 1i32).to_u8()
+            let cb: u8 = (bot.clip & 1i32).to_u8()
+            st | (sb << 1u8) | (ct << 2u8) | (cb << 3u8)
+        }
+        .NonZero => {
+            let st: u8 = if top.subj != 0i32 { 1u8 } else { 0u8 }
+            let sb: u8 = if bot.subj != 0i32 { 2u8 } else { 0u8 }
+            let ct: u8 = if top.clip != 0i32 { 4u8 } else { 0u8 }
+            let cb: u8 = if bot.clip != 0i32 { 8u8 } else { 0u8 }
+            st | sb | ct | cb
+        }
+        .Positive => {
+            let st: u8 = if top.subj > 0i32 { 1u8 } else { 0u8 }
+            let sb: u8 = if bot.subj > 0i32 { 2u8 } else { 0u8 }
+            let ct: u8 = if top.clip > 0i32 { 4u8 } else { 0u8 }
+            let cb: u8 = if bot.clip > 0i32 { 8u8 } else { 0u8 }
+            st | sb | ct | cb
+        }
+        .Negative => {
+            let st: u8 = if top.subj < 0i32 { 1u8 } else { 0u8 }
+            let sb: u8 = if bot.subj < 0i32 { 2u8 } else { 0u8 }
+            let ct: u8 = if top.clip < 0i32 { 4u8 } else { 0u8 }
+            let cb: u8 = if bot.clip < 0i32 { 8u8 } else { 0u8 }
+            st | sb | ct | cb
+        }
+    }
+    (top, fill)
+}
+
+/// Returns `true` iff the top (left) side of a segment with `fill` is inside
+/// the boolean result defined by `rule`. Zero heap allocations.
+@inline
+pub fn overlay_rule_is_fill_top(rule: OverlayRule, fill: u8) -> bool {
+    let st: bool = (fill & SUBJ_TOP) != 0u8
+    let ct: bool = (fill & CLIP_TOP) != 0u8
+    match rule {
+        .Subject => st,
+        .Clip => ct,
+        .Intersect => st && ct,
+        .Union => st || ct,
+        .Difference => st && !ct,
+        .InverseDifference => !st && ct,
+        .Xor => st != ct,
+    }
+}
+
+/// Returns `true` iff a segment with `fill` lies on the boundary of the boolean
+/// result defined by `rule` (one side inside, the other outside). Zero heap allocations.
+@inline
+pub fn apply_overlay_rule(rule: OverlayRule, fill: u8) -> bool {
+    let st: bool = (fill & SUBJ_TOP) != 0u8
+    let sb: bool = (fill & SUBJ_BOTTOM) != 0u8
+    let ct: bool = (fill & CLIP_TOP) != 0u8
+    let cb: bool = (fill & CLIP_BOTTOM) != 0u8
+    let top_in: bool = match rule {
+        .Subject => st,
+        .Clip => ct,
+        .Intersect => st && ct,
+        .Union => st || ct,
+        .Difference => st && !ct,
+        .InverseDifference => !st && ct,
+        .Xor => st != ct,
+    }
+    let bot_in: bool = match rule {
+        .Subject => sb,
+        .Clip => cb,
+        .Intersect => sb && cb,
+        .Union => sb || cb,
+        .Difference => sb && !cb,
+        .InverseDifference => !sb && cb,
+        .Xor => sb != cb,
+    }
+    top_in != bot_in
+}
+
+@derive(Copy, Eq, Default)
+priv struct FanEnd {
+    priv index: u64 = 0u64,
+    priv point: IntPoint = IntPoint.ZERO,
+}
+
+priv fn sort_fan(mut fan: Vec<FanEnd>, origin: IntPoint) {
+    if fan.len() <= 1u64 {
+        return
+    }
+    fan.sort_unstable_by { e0, e1 => clock_order(origin, e1.point, e0.point) }
+}
+
+/// Computes the 4-bit `SegmentFill` mask for every segment in planar sorted `segs`.
+pub fn compute_fills(segs: [Segment], fill_rule: FillRule) -> Vec<u8> {
+    let n: u64 = segs.len
+    let fills: Vec<u8> = Vec.filled<u8>(n, FILL_NONE)
+    if n == 0u64 {
+        return fills
+    }
+
+    let fan: Vec<FanEnd> = Vec.with_capacity<FanEnd>(16u64)
+    let use_list: bool = n <= 64u64
+    let list: ScanList = ScanList.with_capacity(if use_list { 16u64 } else { 0u64 })
+    let tree: SweepTree = SweepTree.with_capacity(if use_list { 0u64 } else { 32u64 })
+
+    let i: u64 = 0u64
+    while i < n {
+        fan.clear()
+        let p: IntPoint = segs[i].seg.a
+        fan.push(FanEnd { index: i, point: segs[i].seg.b })
+        i += 1u64
+        while i < n && segs[i].seg.a == p {
+            fan.push(FanEnd { index: i, point: segs[i].seg.b })
+            i += 1u64
+        }
+        sort_fan(mut fan, p)
+
+        let bot_bits: u64 = if use_list {
+            list.find_under_point(p, 0u64)
+        } else {
+            tree.find_under_point(p, 0u64)
+        }
+        let sum_count: ShapeCount = unpack_count(bot_bits)
+
+        for k in 0u64..fan.len() {
+            let s_idx: u64 = fan[k].index
+            let seg: Segment = segs[s_idx]
+            let (new_sum, fill) = apply_fill_rule(fill_rule, seg.count, sum_count)
+            sum_count = new_sum
+            fills[s_idx] = fill
+
+            if seg.seg.is_not_vertical() {
+                let packed: u64 = pack_count(sum_count)
+                if use_list {
+                    list.insert(seg.seg, packed)
+                } else {
+                    tree.insert(seg.seg, packed)
+                }
+            }
+        }
+    }
+    fills
+}

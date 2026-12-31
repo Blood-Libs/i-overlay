@@ -1,0 +1,21 @@
+/// Pure Blood port of `i_overlay 9.5.0` — exact 2D polygon boolean operations
+/// over integer coordinates with a floating-point scaling adapter:
+///
+/// - Exact 128-bit arithmetic predicates (`orient`, `segments_intersect`,
+///   exact rational snap-rounded intersections, signed double-area, winding check)
+/// - Sweep-line segment splitting with spatial Y-bucket acceleration and
+///   collinear overlap merging
+/// - Exact winding-number propagation across all 4 `FillRule`s (`EvenOdd`,
+///   `NonZero`, `Positive`, `Negative`) and all 7 `OverlayRule`s (`Subject`,
+///   `Clip`, `Intersect`, `Union`, `Difference`, `InverseDifference`, `Xor`)
+/// - Graph contour extraction with sharpest-turn selection, collinear pruning,
+///   sweep-line hole nesting, self-intersection `simplify`, and `FloatOverlay`
+///
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "i_overlay"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

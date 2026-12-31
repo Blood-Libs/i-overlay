@@ -1,0 +1,195 @@
+/// `std.Tape` property/fuzz tests verifying exact boolean algebra identities,
+/// commutativity, annihilation, contour orientation, hole nesting, and trap-freedom.
+namespace i_overlay
+
+priv fn gen_rect(mut t: std.Tape, grid: u64) -> IntContour {
+    let x0: i32 = t.pick(grid).to_i32() * 2i32
+    let y0: i32 = t.pick(grid).to_i32() * 2i32
+    let w: i32 = (t.pick(6u64) + 1u64).to_i32() * 2i32
+    let h: i32 = (t.pick(6u64) + 1u64).to_i32() * 2i32
+    let cw: bool = t.pick(2u64) == 1u64
+    if cw {
+        IntContour.from_slice([
+            IntPoint.new(x0, y0),
+            IntPoint.new(x0, y0 + h),
+            IntPoint.new(x0 + w, y0 + h),
+            IntPoint.new(x0 + w, y0),
+        ])
+    } else {
+        IntContour.from_slice([
+            IntPoint.new(x0, y0),
+            IntPoint.new(x0 + w, y0),
+            IntPoint.new(x0 + w, y0 + h),
+            IntPoint.new(x0, y0 + h),
+        ])
+    }
+}
+
+/// Generates an exact 45-degree chamfered octagon scaled by 2x so all edge-edge
+/// intersections between axis-aligned and 45-degree lines land on exact integers!
+priv fn gen_octagon_2x(mut t: std.Tape) -> IntContour {
+    let cx: i32 = t.pick(12u64).to_i32() * 4i32
+    let cy: i32 = t.pick(12u64).to_i32() * 4i32
+    let r: i32 = (t.pick(4u64) + 2u64).to_i32() * 4i32
+    let ch: i32 = (t.pick(2u64) + 1u64).to_i32() * 2i32
+    IntContour.from_slice([
+        IntPoint.new(cx - r + ch, cy - r),
+        IntPoint.new(cx + r - ch, cy - r),
+        IntPoint.new(cx + r, cy - r + ch),
+        IntPoint.new(cx + r, cy + r - ch),
+        IntPoint.new(cx + r - ch, cy + r),
+        IntPoint.new(cx - r + ch, cy + r),
+        IntPoint.new(cx - r, cy + r - ch),
+        IntPoint.new(cx - r, cy - r + ch),
+    ])
+}
+
+priv fn assert_valid_ccw_shapes(shapes: [IntShape]) {
+    for si in 0u64..shapes.len {
+        let s: IntShape = shapes[si]
+        assert s.contours.len() >= 1u64
+        let outer: [IntPoint] = s.contours[0u64].points.view_of()
+        assert outer.len >= 3u64
+        assert contour_area2(outer) > 0i64
+        for hi in 1u64..s.contours.len() {
+            let hole: [IntPoint] = s.contours[hi].points.view_of()
+            assert hole.len >= 3u64
+            assert contour_area2(hole) < 0i64
+        }
+        assert shape_area2(s) > 0i64
+    }
+}
+
+test "prop_exact_boolean_identities_rectilinear" (_seed: u64, mut t: std.Tape) {
+    let n_a: u64 = t.pick(5u64) + 1u64
+    let n_b: u64 = t.pick(5u64) + 1u64
+    let a: Vec<IntContour> = Vec.with_capacity<IntContour>(n_a)
+    let b: Vec<IntContour> = Vec.with_capacity<IntContour>(n_b)
+    for _ in 0u64..n_a { a.push(gen_rect(mut t, 10u64)) }
+    for _ in 0u64..n_b { b.push(gen_rect(mut t, 10u64)) }
+
+    let rule_idx: u64 = t.pick(2u64)
+    let fill_rule: FillRule = if rule_idx == 0u64 { .EvenOdd } else { .NonZero }
+
+    let r_a: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), fill_rule, .Subject)
+    let r_b: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), fill_rule, .Clip)
+    let r_u: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), fill_rule, .Union)
+    let r_i: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), fill_rule, .Intersect)
+    let r_d: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), fill_rule, .Difference)
+    let r_id: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), fill_rule, .InverseDifference)
+    let r_x: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), fill_rule, .Xor)
+
+    assert_valid_ccw_shapes(r_a.view_of())
+    assert_valid_ccw_shapes(r_b.view_of())
+    assert_valid_ccw_shapes(r_u.view_of())
+    assert_valid_ccw_shapes(r_i.view_of())
+    assert_valid_ccw_shapes(r_d.view_of())
+    assert_valid_ccw_shapes(r_id.view_of())
+    assert_valid_ccw_shapes(r_x.view_of())
+
+    let aa: i64 = shapes_area2(r_a.view_of())
+    let ab: i64 = shapes_area2(r_b.view_of())
+    let au: i64 = shapes_area2(r_u.view_of())
+    let ai: i64 = shapes_area2(r_i.view_of())
+    let ad: i64 = shapes_area2(r_d.view_of())
+    let aid: i64 = shapes_area2(r_id.view_of())
+    let ax: i64 = shapes_area2(r_x.view_of())
+
+    // Exact inclusion-exclusion & symmetric difference conservation laws.
+    assert au + ai == aa + ab
+    assert ax == ad + aid
+    assert ax == au - ai
+    assert ad == aa - ai
+    assert aid == ab - ai
+
+    // Commutativity: A ∩ B == B ∩ A and A ∪ B == B ∪ A.
+    let r_i_rev: Vec<IntShape> = overlay_contours(b.view_of(), a.view_of(), fill_rule, .Intersect)
+    let r_u_rev: Vec<IntShape> = overlay_contours(b.view_of(), a.view_of(), fill_rule, .Union)
+    assert shapes_area2(r_i_rev.view_of()) == ai
+    assert shapes_area2(r_u_rev.view_of()) == au
+}
+
+test "prop_exact_boolean_identities_diagonal_octagons" (_seed: u64, mut t: std.Tape) {
+    let n_a: u64 = t.pick(3u64) + 1u64
+    let n_b: u64 = t.pick(3u64) + 1u64
+    let a: Vec<IntContour> = Vec.with_capacity<IntContour>(n_a)
+    let b: Vec<IntContour> = Vec.with_capacity<IntContour>(n_b)
+    for _ in 0u64..n_a { a.push(gen_octagon_2x(mut t)) }
+    for _ in 0u64..n_b { b.push(gen_octagon_2x(mut t)) }
+
+    let r_a: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), .NonZero, .Subject)
+    let r_b: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), .NonZero, .Clip)
+    let r_u: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), .NonZero, .Union)
+    let r_i: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), .NonZero, .Intersect)
+    let r_d: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), .NonZero, .Difference)
+    let r_id: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), .NonZero, .InverseDifference)
+    let r_x: Vec<IntShape> = overlay_contours(a.view_of(), b.view_of(), .NonZero, .Xor)
+
+    assert_valid_ccw_shapes(r_u.view_of())
+    assert_valid_ccw_shapes(r_i.view_of())
+    assert_valid_ccw_shapes(r_x.view_of())
+
+    let aa: i64 = shapes_area2(r_a.view_of())
+    let ab: i64 = shapes_area2(r_b.view_of())
+    let au: i64 = shapes_area2(r_u.view_of())
+    let ai: i64 = shapes_area2(r_i.view_of())
+    let ad: i64 = shapes_area2(r_d.view_of())
+    let aid: i64 = shapes_area2(r_id.view_of())
+    let ax: i64 = shapes_area2(r_x.view_of())
+
+    assert au + ai == aa + ab
+    assert ax == ad + aid
+    assert ax == au - ai
+}
+
+test "prop_self_annihilation_and_idempotence" (_seed: u64, mut t: std.Tape) {
+    let n: u64 = t.pick(4u64) + 1u64
+    let a: Vec<IntContour> = Vec.with_capacity<IntContour>(n)
+    for _ in 0u64..n { a.push(gen_rect(mut t, 8u64)) }
+
+    let r_diff: Vec<IntShape> = overlay_contours(a.view_of(), a.view_of(), .EvenOdd, .Difference)
+    let r_xor: Vec<IntShape> = overlay_contours(a.view_of(), a.view_of(), .EvenOdd, .Xor)
+    let r_u: Vec<IntShape> = overlay_contours(a.view_of(), a.view_of(), .EvenOdd, .Union)
+    let r_i: Vec<IntShape> = overlay_contours(a.view_of(), a.view_of(), .EvenOdd, .Intersect)
+    let r_s: Vec<IntShape> = simplify_contours(a.view_of(), .EvenOdd)
+
+    assert r_diff.len() == 0u64
+    assert r_xor.len() == 0u64
+    assert shapes_area2(r_u.view_of()) == shapes_area2(r_s.view_of())
+    assert shapes_area2(r_i.view_of()) == shapes_area2(r_s.view_of())
+}
+
+test "prop_general_and_degenerate_polygons_never_trap" (_seed: u64, mut t: std.Tape) {
+    let len_a: u64 = t.pick(9u64)
+    let len_b: u64 = t.pick(9u64)
+    let pa: Vec<IntPoint> = Vec.with_capacity<IntPoint>(len_a)
+    let pb: Vec<IntPoint> = Vec.with_capacity<IntPoint>(len_b)
+    for _ in 0u64..len_a {
+        pa.push(IntPoint.new(t.pick(11u64).to_i32() - 5i32, t.pick(11u64).to_i32() - 5i32))
+    }
+    for _ in 0u64..len_b {
+        pb.push(IntPoint.new(t.pick(11u64).to_i32() - 5i32, t.pick(11u64).to_i32() - 5i32))
+    }
+    let ca: Vec<IntContour> = [IntContour.from_points(move pa)]
+    let cb: Vec<IntContour> = [IntContour.from_points(move pb)]
+
+    let ov: Overlay = Overlay.from_subj_and_clip(ca.view_of(), cb.view_of())
+    let total_area2: i64 = 0i64
+    match ov.build_graph(.EvenOdd) {
+        .Some(g) => {
+            let ru: Vec<IntShape> = g.extract_shapes(.Union)
+            let ri: Vec<IntShape> = g.extract_shapes(.Intersect)
+            let rd: Vec<IntShape> = g.extract_shapes(.Difference)
+            let rx: Vec<IntShape> = g.extract_shapes(.Xor)
+            assert_valid_ccw_shapes(ru.view_of())
+            assert_valid_ccw_shapes(ri.view_of())
+            assert_valid_ccw_shapes(rd.view_of())
+            assert_valid_ccw_shapes(rx.view_of())
+            total_area2 = shapes_area2(ru.view_of())
+        }
+        .None => {
+            assert overlay_contours(ca.view_of(), cb.view_of(), .EvenOdd, .Union).len() == 0u64
+        }
+    }
+    assert total_area2 >= 0i64
+}

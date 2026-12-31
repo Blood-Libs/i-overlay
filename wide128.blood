@@ -1,0 +1,270 @@
+/// Exact stack-allocated 128-bit unsigned and signed integer arithmetic
+/// backed by `std.u64.mul_wide` / `std.u64.mul_hi` for overflow-free
+/// exact geometric predicates and rational intersection rounding.
+namespace i_overlay
+
+/// Exact 128-bit unsigned integer (`hi * 2^64 + lo`).
+@derive(Copy, Eq, Hash, Default)
+pub struct U128 {
+    pub lo: u64 = 0u64,
+    pub hi: u64 = 0u64,
+}
+
+pub const U128.ZERO: U128 = U128 { lo: 0u64, hi: 0u64 }
+pub const U128.ONE: U128 = U128 { lo: 1u64, hi: 0u64 }
+
+impl std.Ord for U128 {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        if a.hi != b.hi {
+            return if a.hi < b.hi { .Less } else { .Greater }
+        }
+        if a.lo != b.lo {
+            return if a.lo < b.lo { .Less } else { .Greater }
+        }
+        .Equal
+    }
+
+    @inline
+    fn unordered(_v: Self) -> bool { false }
+}
+
+/// Exact 128-bit two's-complement signed integer (`hi * 2^64 + lo`).
+@derive(Copy, Eq, Hash, Default)
+pub struct I128 {
+    pub lo: u64 = 0u64,
+    pub hi: i64 = 0i64,
+}
+
+pub const I128.ZERO: I128 = I128 { lo: 0u64, hi: 0i64 }
+
+impl std.Ord for I128 {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        if a.hi != b.hi {
+            return if a.hi < b.hi { .Less } else { .Greater }
+        }
+        if a.lo != b.lo {
+            return if a.lo < b.lo { .Less } else { .Greater }
+        }
+        .Equal
+    }
+
+    @inline
+    fn unordered(_v: Self) -> bool { false }
+}
+
+@inline
+pub fn U128.from_u64(v: u64) -> U128 {
+    U128 { lo: v, hi: 0u64 }
+}
+
+@inline
+pub fn U128.is_zero(x: U128) -> bool {
+    (x.lo | x.hi) == 0u64
+}
+
+@inline
+pub fn U128.leading_zeros(x: U128) -> u32 {
+    if x.hi != 0u64 {
+        std.u64.leading_zeros(x.hi).to_u32()
+    } else {
+        64u32 + std.u64.leading_zeros(x.lo).to_u32()
+    }
+}
+
+@inline
+pub fn U128.add(a: U128, b: U128) -> U128 {
+    let (lo, c0) = std.u64.carrying_add(a.lo, b.lo, false)
+    let (hi, _) = std.u64.carrying_add(a.hi, b.hi, c0)
+    U128 { lo, hi }
+}
+
+@inline
+pub fn U128.checked_add(a: U128, b: U128) -> Option<U128> {
+    let (lo, c0) = std.u64.carrying_add(a.lo, b.lo, false)
+    let (hi, c1) = std.u64.carrying_add(a.hi, b.hi, c0)
+    if c1 { .None } else { .Some(U128 { lo, hi }) }
+}
+
+@inline
+pub fn U128.sub(a: U128, b: U128) -> U128 {
+    let (lo, b0) = std.u64.borrowing_sub(a.lo, b.lo, false)
+    let (hi, _) = std.u64.borrowing_sub(a.hi, b.hi, b0)
+    U128 { lo, hi }
+}
+
+@inline
+@overflow(wrap)
+pub fn U128.shl(a: U128, sh: u32) -> U128 {
+    if sh == 0u32 {
+        return a
+    }
+    if sh >= 128u32 {
+        return U128.ZERO
+    }
+    if sh >= 64u32 {
+        return U128 { lo: 0u64, hi: a.lo << (sh - 64u32).to_u64() }
+    }
+    let s: u64 = sh.to_u64()
+    U128 { lo: a.lo << s, hi: (a.hi << s) | (a.lo >> (64u64 - s)) }
+}
+
+@inline
+@overflow(wrap)
+pub fn U128.shr(a: U128, sh: u32) -> U128 {
+    if sh == 0u32 {
+        return a
+    }
+    if sh >= 128u32 {
+        return U128.ZERO
+    }
+    if sh >= 64u32 {
+        return U128 { lo: a.hi >> (sh - 64u32).to_u64(), hi: 0u64 }
+    }
+    let s: u64 = sh.to_u64()
+    U128 { lo: (a.lo >> s) | (a.hi << (64u64 - s)), hi: a.hi >> s }
+}
+
+@inline
+pub fn mul_u64_wide(a: u64, b: u64) -> U128 {
+    let w: std.u64.Wide = std.u64.mul_wide(a, b)
+    U128 { lo: w.lo, hi: w.hi }
+}
+
+/// Exact product `a * b` where the mathematical result fits in 128 bits.
+@inline
+@overflow(wrap)
+pub fn mul_u64_u128(a: u64, b: U128) -> U128 {
+    let lo_w: std.u64.Wide = std.u64.mul_wide(a, b.lo)
+    U128 { lo: lo_w.lo, hi: lo_w.hi + a * b.hi }
+}
+
+@inline
+pub fn I128.from_i64(v: i64) -> I128 {
+    I128 { lo: v.to_u64(), hi: if v < 0i64 { -1i64 } else { 0i64 } }
+}
+
+@inline
+pub fn I128.is_zero(x: I128) -> bool {
+    x.lo == 0u64 && x.hi == 0i64
+}
+
+@inline
+pub fn I128.signum(x: I128) -> i32 {
+    if x.hi < 0i64 {
+        -1i32
+    } else if x.hi > 0i64 || x.lo != 0u64 {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+@inline
+pub fn I128.add(a: I128, b: I128) -> I128 {
+    let (lo, c0) = std.u64.carrying_add(a.lo, b.lo, false)
+    let (hi_u, _) = std.u64.carrying_add(a.hi.to_u64(), b.hi.to_u64(), c0)
+    I128 { lo, hi: hi_u.to_i64() }
+}
+
+@inline
+pub fn I128.sub(a: I128, b: I128) -> I128 {
+    let (lo, b0) = std.u64.borrowing_sub(a.lo, b.lo, false)
+    let (hi_u, _) = std.u64.borrowing_sub(a.hi.to_u64(), b.hi.to_u64(), b0)
+    I128 { lo, hi: hi_u.to_i64() }
+}
+
+@inline
+pub fn I128.unsigned_abs(x: I128) -> U128 {
+    let u: U128 = U128 { lo: x.lo, hi: x.hi.to_u64() }
+    if x.hi < 0i64 { U128.ZERO.sub(u) } else { u }
+}
+
+/// Exact signed `i64 * i64 -> I128` using unsigned `std.u64.mul_hi` / `mul_wide`
+/// with two's-complement high-word adjustment.
+@inline
+@overflow(wrap)
+pub fn mul_i64_wide(a: i64, b: i64) -> I128 {
+    let au: u64 = a.to_u64()
+    let bu: u64 = b.to_u64()
+    let lo: u64 = au * bu
+    let hi: u64 = std.u64.mul_hi(au, bu)
+    let c1: u64 = if a < 0i64 { bu } else { 0u64 }
+    let c2: u64 = if b < 0i64 { au } else { 0u64 }
+    I128 { lo, hi: (hi - c1 - c2).to_i64() }
+}
+
+/// Exact signed 128-bit `a * b` where `|a|` fits in `U128` (upper bits small)
+/// and `b` is `i64`. Result fits in `I128`.
+@inline
+pub fn mul_i128_i64(a: I128, b: i64) -> I128 {
+    let sa: i32 = a.signum()
+    if sa == 0i32 || b == 0i64 {
+        return I128.ZERO
+    }
+    let ua: U128 = a.unsigned_abs()
+    let ub: u64 = b.unsigned_abs()
+    let prod: U128 = mul_u64_u128(ub, ua)
+    let neg: bool = (sa < 0i32) != (b < 0i64)
+    if neg {
+        let n: U128 = U128.ZERO.sub(prod)
+        I128 { lo: n.lo, hi: n.hi.to_i64() }
+    } else {
+        I128 { lo: prod.lo, hi: prod.hi.to_i64() }
+    }
+}
+
+/// Exact `cross(a, b) = ax * by - ay * bx` in 128-bit signed arithmetic.
+@inline
+pub fn cross_i64(ax: i64, ay: i64, bx: i64, by: i64) -> I128 {
+    mul_i64_wide(ax, by).sub(mul_i64_wide(ay, bx))
+}
+
+/// Exact `dot(a, b) = ax * bx + ay * by` in 128-bit signed arithmetic.
+@inline
+pub fn dot_i64(ax: i64, ay: i64, bx: i64, by: i64) -> I128 {
+    mul_i64_wide(ax, bx).add(mul_i64_wide(ay, by))
+}
+
+/// Exact `floor(num / den)` for 128-bit unsigned integers where quotient fits in `u64`.
+pub fn u128_div_u128_to_u64(num: U128, den: U128) -> u64 requires !den.is_zero() {
+    if den.hi == 0u64 {
+        let d: u64 = den.lo
+        let r_hi: u64 = num.hi % d
+        let (q_lo, _) = std.u64.div_rem_wide(std.u64.Wide { hi: r_hi, lo: num.lo }, d) ?? (0u64, 0u64)
+        return q_lo
+    }
+    if num < den {
+        return 0u64
+    }
+    let shift: u32 = den.leading_zeros() - num.leading_zeros()
+    let rem: U128 = num
+    let cur: U128 = den.shl(shift)
+    let q: u64 = 0u64
+    let step: u32 = shift + 1u32
+    while step > 0u32 {
+        step -= 1u32
+        q = q << 1u64
+        if rem >= cur {
+            rem = rem.sub(cur)
+            q = q | 1u64
+        }
+        cur = cur.shr(1u32)
+    }
+    q
+}
+
+/// Exact unsigned division rounded half-toward-zero: `floor((num + floor((den - 1) / 2)) / den)`.
+@inline
+pub fn u128_div_round_half_toward_zero(num: U128, den: U128) -> u64 requires !den.is_zero() {
+    let half: U128 = den.sub(U128.ONE).shr(1u32)
+    u128_div_u128_to_u64(num.add(half), den)
+}
+
+/// Exact unsigned division rounded half-away-from-zero: `floor((num + floor(den / 2)) / den)`.
+@inline
+pub fn u128_div_round_nearest(num: U128, den: U128) -> u64 requires !den.is_zero() {
+    let half: U128 = den.shr(1u32)
+    u128_div_u128_to_u64(num.add(half), den)
+}

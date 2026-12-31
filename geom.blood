@@ -1,0 +1,387 @@
+/// Exact zero-allocation 2D integer geometric predicates, segment intersection
+/// with snap-rounding consistency, area calculation, and winding checks.
+namespace i_overlay
+
+/// Exact orientation of triangle `(a, b, c)`:
+/// - `+1`: counter-clockwise (`(b - a) x (c - a) > 0`)
+/// - `0`: collinear
+/// - `-1`: clockwise (`(b - a) x (c - a) < 0`)
+@inline
+pub fn orient(a: IntPoint, b: IntPoint, c: IntPoint) -> i32 {
+    let v1x: i64 = b.x.to_i64() - a.x.to_i64()
+    let v1y: i64 = b.y.to_i64() - a.y.to_i64()
+    let v2x: i64 = c.x.to_i64() - a.x.to_i64()
+    let v2y: i64 = c.y.to_i64() - a.y.to_i64()
+    cross_i64(v1x, v1y, v2x, v2y).signum()
+}
+
+/// Clockwise ordering matching `i_float::Triangle::clock_order(a, b, c)`:
+/// `.Less` if CW, `.Equal` if collinear, `.Greater` if CCW.
+@inline
+pub fn clock_order(a: IntPoint, b: IntPoint, c: IntPoint) -> Ordering {
+    let s: i32 = orient(a, b, c)
+    if s < 0i32 {
+        .Less
+    } else if s > 0i32 {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Returns `true` iff `(a, b, c)` makes a strict clockwise turn (`orient < 0`).
+@inline
+pub fn is_clockwise_tri(a: IntPoint, b: IntPoint, c: IntPoint) -> bool {
+    orient(a, b, c) < 0i32
+}
+
+/// Exact test whether point `p` lies on the closed segment `[a, b]`.
+@inline
+pub fn point_on_segment(p: IntPoint, a: IntPoint, b: IntPoint) -> bool {
+    if orient(a, b, p) != 0i32 {
+        return false
+    }
+    let min_x: i32 = if a.x < b.x { a.x } else { b.x }
+    let max_x: i32 = if a.x > b.x { a.x } else { b.x }
+    let min_y: i32 = if a.y < b.y { a.y } else { b.y }
+    let max_y: i32 = if a.y > b.y { a.y } else { b.y }
+    p.x >= min_x && p.x <= max_x && p.y >= min_y && p.y <= max_y
+}
+
+/// Exact test whether two closed integer segments `[a0, b0]` and `[a1, b1]` intersect
+/// (proper crossing, endpoint touch, or collinear overlap). Zero heap allocations.
+pub fn segments_intersect(a0: IntPoint, b0: IntPoint, a1: IntPoint, b1: IntPoint) -> bool {
+    let o1: i32 = orient(a0, b0, a1)
+    let o2: i32 = orient(a0, b0, b1)
+    let o3: i32 = orient(a1, b1, a0)
+    let o4: i32 = orient(a1, b1, b0)
+
+    if o1 != o2 && o3 != o4 {
+        return true
+    }
+    if o1 == 0i32 && point_on_segment(a1, a0, b0) { return true }
+    if o2 == 0i32 && point_on_segment(b1, a0, b0) { return true }
+    if o3 == 0i32 && point_on_segment(a0, a1, b1) { return true }
+    if o4 == 0i32 && point_on_segment(b0, a1, b1) { return true }
+    false
+}
+
+/// Exact signed double-area of a closed integer contour (`> 0` for CCW, `< 0` for CW).
+/// Uses wrapping accumulation for intermediate terms as in `i_overlay 9.5.0`.
+@overflow(wrap)
+pub fn contour_area2(pts: [IntPoint]) -> i64 {
+    let n: u64 = pts.len
+    if n < 3u64 {
+        return 0i64
+    }
+    let acc: i64 = 0i64
+    let prev: IntPoint = pts[n - 1u64]
+    for i in 0u64..n {
+        let cur: IntPoint = pts[i]
+        let dx: i64 = prev.x.to_i64() - cur.x.to_i64()
+        let sy: i64 = prev.y.to_i64() + cur.y.to_i64()
+        acc = acc + dx * sy
+        prev = cur
+    }
+    acc
+}
+
+/// Returns `true` iff `pts` has strictly positive signed area (counter-clockwise).
+@inline
+pub fn contour_is_ccw(pts: [IntPoint]) -> bool {
+    contour_area2(pts) > 0i64
+}
+
+/// Exact signed double-area of an `IntShape` (sum of outer + hole signed double-areas).
+@overflow(wrap)
+pub fn shape_area2(shape: IntShape) -> i64 {
+    let total: i64 = 0i64
+    for i in 0u64..shape.contours.len() {
+        total = total + contour_area2(shape.contours[i].points.view_of())
+    }
+    total
+}
+
+/// Exact total signed double-area of a list of shapes.
+@overflow(wrap)
+pub fn shapes_area2(shapes: [IntShape]) -> i64 {
+    let total: i64 = 0i64
+    for i in 0u64..shapes.len {
+        total = total + shape_area2(shapes[i])
+    }
+    total
+}
+
+/// Exact integer winding number of `p` with respect to closed contour `pts`
+/// (`+1` inside a CCW simple polygon, `-1` inside a CW simple polygon, `0` outside).
+/// Zero heap allocations.
+pub fn point_winding_number(p: IntPoint, pts: [IntPoint]) -> i32 {
+    let n: u64 = pts.len
+    if n < 3u64 {
+        return 0i32
+    }
+    let wn: i32 = 0i32
+    let a: IntPoint = pts[n - 1u64]
+    for i in 0u64..n {
+        let b: IntPoint = pts[i]
+        if a.y <= p.y {
+            if b.y > p.y && orient(a, b, p) > 0i32 {
+                wn += 1i32
+            }
+        } else if b.y <= p.y && orient(a, b, p) < 0i32 {
+            wn -= 1i32
+        }
+        a = b
+    }
+    wn
+}
+
+/// Exact point-in-contour test (non-zero winding rule). Zero heap allocations.
+@inline
+pub fn point_in_contour(p: IntPoint, pts: [IntPoint]) -> bool {
+    point_winding_number(p, pts) != 0i32
+}
+
+/// Exact point-in-contour test under any `FillRule`. Zero heap allocations.
+@inline
+pub fn point_in_contour_with_rule(p: IntPoint, pts: [IntPoint], fill_rule: FillRule) -> bool {
+    let wn: i32 = point_winding_number(p, pts)
+    match fill_rule {
+        .EvenOdd => (wn & 1i32) != 0i32,
+        .NonZero => wn != 0i32,
+        .Positive => wn > 0i32,
+        .Negative => wn < 0i32,
+    }
+}
+
+/// Exact squared Euclidean distance between two integer points as `U128`.
+@inline
+pub fn sqr_distance_u128(a: IntPoint, b: IntPoint) -> U128 {
+    let dx: u64 = (b.x.to_i64() - a.x.to_i64()).unsigned_abs()
+    let dy: u64 = (b.y.to_i64() - a.y.to_i64()).unsigned_abs()
+    mul_u64_wide(dx, dx).add(mul_u64_wide(dy, dy))
+}
+
+/// Classification of an interior or endpoint segment intersection.
+@derive(Copy, Eq)
+pub enum CrossKind {
+    Pure,
+    TargetEnd,
+    OtherEnd,
+    Overlap,
+}
+
+/// Intersection result produced by `cross_segments`.
+@derive(Copy, Eq)
+pub struct CrossHit {
+    pub point: IntPoint,
+    pub kind: CrossKind,
+    pub is_round: bool,
+}
+
+/// Adaptive snap radius state matching `i_overlay 9.5.0`'s `SnapRadius<i32>`.
+@derive(Copy, Eq)
+pub struct SnapRadius {
+    pub radius_squared: u64 = 1u64,
+    pub grid_shift: u32 = 1u32,
+}
+
+pub fn SnapRadius.initial() -> SnapRadius {
+    SnapRadius { radius_squared: 1u64, grid_shift: 1u32 }
+}
+
+pub fn SnapRadius.increment(mut sr: SnapRadius) {
+    let exp: u32 = if sr.radius_squared > 0u64 {
+        63u32 - std.u64.leading_zeros(sr.radius_squared).to_u32()
+    } else {
+        0u32
+    }
+    let next_exp: u32 = if exp + 1u32 < 56u32 { exp + 1u32 } else { 56u32 }
+    sr.radius_squared = 1u64 << next_exp.to_u64()
+    if sr.grid_shift < 63u32 {
+        sr.grid_shift += 1u32
+    }
+}
+
+priv fn is_near_grid(
+    snap: SnapRadius,
+    dax: i64,
+    day: i64,
+    dbx: i64,
+    dby: i64,
+    cross_a: I128,
+    cross_b: I128,
+) -> bool {
+    let denom: U128 = cross_i64(dax, day, dbx, dby).unsigned_abs()
+    let dx: U128 = mul_i128_i64(cross_a, dbx).sub(mul_i128_i64(cross_b, dax)).unsigned_abs()
+    let dy: U128 = mul_i128_i64(cross_a, dby).sub(mul_i128_i64(cross_b, day)).unsigned_abs()
+    let axis_limit: U128 = denom.shr(snap.grid_shift)
+    let max_d: U128 = if dx > dy { dx } else { dy }
+    if max_d > axis_limit {
+        return false
+    }
+    if dx.add(dy) <= axis_limit {
+        return true
+    }
+    let x: U128 = dx.shl(snap.grid_shift)
+    let y: U128 = dy.shl(snap.grid_shift)
+    // Scale down if denom exceeds 64 bits so squaring fits exact U128.
+    let lz: u32 = denom.leading_zeros()
+    let sh: u32 = if lz < 64u32 { 64u32 - lz } else { 0u32 }
+    let xs: u64 = x.shr(sh).lo
+    let ys: u64 = y.shr(sh).lo
+    let ds: u64 = denom.shr(sh).lo
+    let x2: U128 = mul_u64_wide(xs, xs)
+    let y2: U128 = mul_u64_wide(ys, ys)
+    let d2: U128 = mul_u64_wide(ds, ds)
+    match x2.checked_add(y2) {
+        .Some(sum) => sum <= d2,
+        .None => false,
+    }
+}
+
+/// Exact rational intersection of two non-parallel segments rounded to nearest `IntPoint`.
+pub fn cross_point(t: XSegment, o: XSegment) -> IntPoint {
+    let a0x: i64 = t.a.x.to_i64()
+    let a0y: i64 = t.a.y.to_i64()
+    let a1x: i64 = t.b.x.to_i64() - a0x
+    let a1y: i64 = t.b.y.to_i64() - a0y
+    let b0x: i64 = o.a.x.to_i64() - a0x
+    let b0y: i64 = o.a.y.to_i64() - a0y
+    let b1x: i64 = o.b.x.to_i64() - a0x
+    let b1y: i64 = o.b.y.to_i64() - a0y
+    let dx_b: i64 = b0x - b1x
+    let dy_b: i64 = b0y - b1y
+    let xy_b: I128 = cross_i64(b0x, b0y, b1x, b1y)
+
+    let x0: i64 = 0i64
+    let y0: i64 = 0i64
+    if a1x == 0i64 {
+        let s: i32 = xy_b.signum() * (if dx_b < 0i64 { -1i32 } else { 1i32 })
+        let q: u64 = u128_div_round_half_toward_zero(xy_b.unsigned_abs(), U128.from_u64(dx_b.unsigned_abs()))
+        y0 = if s < 0i32 { -q.to_i64() } else { q.to_i64() }
+    } else if a1y == 0i64 {
+        let s: i32 = -xy_b.signum() * (if dy_b < 0i64 { -1i32 } else { 1i32 })
+        let q: u64 = u128_div_round_half_toward_zero(xy_b.unsigned_abs(), U128.from_u64(dy_b.unsigned_abs()))
+        x0 = if s < 0i32 { -q.to_i64() } else { q.to_i64() }
+    } else {
+        let div: I128 = cross_i64(a1y, a1x, dy_b, dx_b)
+        // Note: a1y * dx_b - a1x * dy_b == cross(a1y, a1x, dy_b, dx_b)
+        let s: i32 = div.signum() * xy_b.signum()
+        let sx: i32 = (if a1x < 0i64 { -1i32 } else { 1i32 }) * s
+        let sy: i32 = (if a1y < 0i64 { -1i32 } else { 1i32 }) * s
+        let uxy: U128 = xy_b.unsigned_abs()
+        let udiv: U128 = div.unsigned_abs()
+        let kx: U128 = mul_u64_u128(a1x.unsigned_abs(), uxy)
+        let ky: U128 = mul_u64_u128(a1y.unsigned_abs(), uxy)
+        let ux: u64 = u128_div_round_nearest(kx, udiv)
+        let uy: u64 = u128_div_round_nearest(ky, udiv)
+        x0 = if sx < 0i32 { -ux.to_i64() } else { ux.to_i64() }
+        y0 = if sy < 0i32 { -uy.to_i64() } else { uy.to_i64() }
+    }
+    IntPoint.new((x0 + a0x).to_i32(), (y0 + a0y).to_i32())
+}
+
+/// Detects interior, T-junction, or collinear overlap intersections between `t` and `o`.
+/// Shared endpoints return `.None` (no split needed).
+pub fn cross_segments(t: XSegment, o: XSegment, snap: SnapRadius) -> Option<CrossHit> {
+    let c0: i32 = orient(t.a, t.b, o.a)
+    let c1: i32 = orient(t.a, t.b, o.b)
+    let c2: i32 = orient(o.a, o.b, t.a)
+    let c3: i32 = orient(o.a, o.b, t.b)
+
+    let zeros: i32 = (if c0 == 0i32 { 1i32 } else { 0i32 })
+        + (if c1 == 0i32 { 1i32 } else { 0i32 })
+        + (if c2 == 0i32 { 1i32 } else { 0i32 })
+        + (if c3 == 0i32 { 1i32 } else { 0i32 })
+
+    if zeros == 4i32 {
+        return .Some(CrossHit { point: IntPoint.ZERO, kind: .Overlap, is_round: false })
+    }
+    if zeros > 1i32 || c0 == c1 || c2 == c3 {
+        return .None
+    }
+    if zeros == 1i32 {
+        if c0 == 0i32 {
+            return .Some(CrossHit { point: o.a, kind: .OtherEnd, is_round: false })
+        }
+        if c1 == 0i32 {
+            return .Some(CrossHit { point: o.b, kind: .OtherEnd, is_round: false })
+        }
+        if c2 == 0i32 {
+            return .Some(CrossHit { point: t.a, kind: .TargetEnd, is_round: false })
+        }
+        return .Some(CrossHit { point: t.b, kind: .TargetEnd, is_round: false })
+    }
+
+    let p: IntPoint = cross_point(t, o)
+    let dax: i64 = t.b.x.to_i64() - t.a.x.to_i64()
+    let day: i64 = t.b.y.to_i64() - t.a.y.to_i64()
+    let dbx: i64 = o.b.x.to_i64() - o.a.x.to_i64()
+    let dby: i64 = o.b.y.to_i64() - o.a.y.to_i64()
+    let tc: I128 = cross_i64(dax, day, p.x.to_i64() - t.a.x.to_i64(), p.y.to_i64() - t.a.y.to_i64())
+    let oc: I128 = cross_i64(dbx, dby, p.x.to_i64() - o.a.x.to_i64(), p.y.to_i64() - o.a.y.to_i64())
+    if tc.is_zero() && oc.is_zero() {
+        return .Some(CrossHit { point: p, kind: .Pure, is_round: false })
+    }
+
+    let ra0: U128 = sqr_distance_u128(t.a, p)
+    let rb0: U128 = sqr_distance_u128(t.b, p)
+    let ra1: U128 = sqr_distance_u128(o.a, p)
+    let rb1: U128 = sqr_distance_u128(o.b, p)
+    let r0: U128 = if ra0 < rb0 { ra0 } else { rb0 }
+    let r1: U128 = if ra1 < rb1 { ra1 } else { rb1 }
+    let nearest: U128 = if r0 < r1 { r0 } else { r1 }
+    let snap_u: U128 = U128.from_u64(snap.radius_squared)
+    if nearest <= snap_u && (nearest.is_zero() || !is_near_grid(snap, dax, day, dbx, dby, tc, oc)) {
+        if r0 <= r1 {
+            let sp: IntPoint = if ra0 < rb0 { t.a } else { t.b }
+            return .Some(CrossHit { point: sp, kind: .TargetEnd, is_round: true })
+        }
+        let sp: IntPoint = if ra1 < rb1 { o.a } else { o.b }
+        return .Some(CrossHit { point: sp, kind: .OtherEnd, is_round: true })
+    }
+    .Some(CrossHit { point: p, kind: .Pure, is_round: true })
+}
+
+/// Returns a 4-bit mask indicating which endpoints lie strictly inside the other
+/// collinear segment: bit 0 = `t.a` in `o`, bit 1 = `t.b` in `o`,
+/// bit 2 = `o.a` in `t`, bit 3 = `o.b` in `t`.
+@inline
+pub fn collinear_mask(t: XSegment, o: XSegment) -> u8 {
+    let m: u8 = 0u8
+    if t.a > o.a && t.a < o.b { m = m | 1u8 }
+    if t.b > o.a && t.b < o.b { m = m | 2u8 }
+    if o.a > t.a && o.a < t.b { m = m | 4u8 }
+    if o.b > t.a && o.b < t.b { m = m | 8u8 }
+    m
+}
+
+/// Vertical sweep-line ordering between two non-crossing active segments.
+@inline
+pub fn vseg_cmp(u: XSegment, v: XSegment) -> Ordering {
+    let ca: Ordering = std.Ord.cmp(u.a, v.a)
+    match ca {
+        .Less => clock_order(u.a, v.a, u.b),
+        .Equal => clock_order(u.a, v.b, u.b),
+        .Greater => clock_order(v.a, v.b, u.a),
+    }
+}
+
+/// Vertical sweep-line ordering of an active segment `s` relative to query point `p`.
+/// Returns `.Less` iff `s` lies strictly below `p`.
+@inline
+pub fn vseg_under_point(s: XSegment, p: IntPoint) -> Ordering {
+    clock_order(s.a, p, s.b)
+}
+
+/// Counter-clockwise angle ordering for two segments sharing left endpoint `a`.
+@inline
+pub fn vseg_cmp_angle(u: XSegment, v: XSegment) -> Ordering {
+    let ux: i64 = u.b.x.to_i64() - u.a.x.to_i64()
+    let uy: i64 = u.b.y.to_i64() - u.a.y.to_i64()
+    let vx: i64 = v.b.x.to_i64() - v.a.x.to_i64()
+    let vy: i64 = v.b.y.to_i64() - v.a.y.to_i64()
+    let s: i32 = cross_i64(ux, uy, vx, vy).signum()
+    if s > 0i32 { .Less } else if s < 0i32 { .Greater } else { .Equal }
+}

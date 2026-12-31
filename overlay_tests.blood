@@ -1,0 +1,338 @@
+/// Upstream `i_overlay 9.5.0` boolean, fill-rule, orientation, simplify,
+/// multi-hole binding, grid/checkerboard, and `FloatOverlay` tests.
+namespace i_overlay
+
+priv fn rect_ccw(x0: i32, y0: i32, x1: i32, y1: i32) -> IntContour {
+    IntContour.from_slice([
+        IntPoint.new(x0, y0),
+        IntPoint.new(x1, y0),
+        IntPoint.new(x1, y1),
+        IntPoint.new(x0, y1),
+    ])
+}
+
+priv fn rect_cw(x0: i32, y0: i32, x1: i32, y1: i32) -> IntContour {
+    IntContour.from_slice([
+        IntPoint.new(x0, y0),
+        IntPoint.new(x0, y1),
+        IntPoint.new(x1, y1),
+        IntPoint.new(x1, y0),
+    ])
+}
+
+priv fn square_centered(r: i32, cw: bool) -> IntContour {
+    if cw { rect_cw(-r, -r, r, r) } else { rect_ccw(-r, -r, r, r) }
+}
+
+priv fn total_holes(shapes: [IntShape]) -> u64 {
+    let h: u64 = 0u64
+    for i in 0u64..shapes.len {
+        h += shapes[i].holes_len()
+    }
+    h
+}
+
+test "upstream_boolean_test_0_o_shape_and_bar" {
+    // Ported from `_upstream/i_overlay-9.5.0/tests/boolean/test_0.json`
+    // Subject: outer [-20480..20480] x [-16384..16384] with inner [-12288..12288] x [-8192..8192]
+    // Clip: vertical bar [-4096..4096] x [-24576..24576]
+    let subj: Vec<IntContour> = [
+        rect_cw(-20480i32, -16384i32, 20480i32, 16384i32),
+        rect_cw(-12288i32, -8192i32, 12288i32, 8192i32),
+    ]
+    let clip: Vec<IntContour> = [
+        rect_cw(-4096i32, -24576i32, 4096i32, 24576i32),
+    ]
+
+    let ov: Overlay = Overlay.from_subj_and_clip(subj.view_of(), clip.view_of())
+    let .Some(graph) = ov.build_graph(.EvenOdd) else {
+        assert false
+        return
+    }
+
+    let r_subj: Vec<IntShape> = graph.extract_shapes(.Subject)
+    let r_clip: Vec<IntShape> = graph.extract_shapes(.Clip)
+    let r_union: Vec<IntShape> = graph.extract_shapes(.Union)
+    let r_inter: Vec<IntShape> = graph.extract_shapes(.Intersect)
+    let r_diff: Vec<IntShape> = graph.extract_shapes(.Difference)
+    let r_idiff: Vec<IntShape> = graph.extract_shapes(.InverseDifference)
+    let r_xor: Vec<IntShape> = graph.extract_shapes(.Xor)
+
+    // Verify graph extraction == direct one-shot overlay on all 7 rules.
+    assert r_union == overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .Union)
+    assert r_inter == overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .Intersect)
+    assert r_diff == overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .Difference)
+    assert r_idiff == overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .InverseDifference)
+    assert r_xor == overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .Xor)
+
+    assert r_subj.len() == 1u64 && r_subj[0u64].contours.len() == 2u64
+    assert r_clip.len() == 1u64 && r_clip[0u64].contours.len() == 1u64
+    assert r_union.len() == 1u64 && r_union[0u64].contours.len() == 3u64
+    assert r_union[0u64].contours[0u64].len() == 12u64
+    assert r_inter.len() == 2u64
+    assert r_diff.len() == 2u64
+    assert r_idiff.len() == 3u64
+    assert r_xor.len() == 5u64
+
+    // Exact area conservation identities.
+    let a_s: i64 = shapes_area2(r_subj.view_of())
+    let a_c: i64 = shapes_area2(r_clip.view_of())
+    let a_u: i64 = shapes_area2(r_union.view_of())
+    let a_i: i64 = shapes_area2(r_inter.view_of())
+    let a_d: i64 = shapes_area2(r_diff.view_of())
+    let a_id: i64 = shapes_area2(r_idiff.view_of())
+    let a_x: i64 = shapes_area2(r_xor.view_of())
+    assert a_u + a_i == a_s + a_c
+    assert a_x == a_d + a_id
+    assert a_x == a_u - a_i
+    assert a_d == a_s - a_i
+    assert a_id == a_c - a_i
+}
+
+test "upstream_boolean_test_1_nested_squares" {
+    // Ported from `_upstream/i_overlay-9.5.0/tests/boolean/test_1.json`
+    let subj: Vec<IntContour> = [rect_cw(-10240i32, -10240i32, 10240i32, 10240i32)]
+    let clip: Vec<IntContour> = [rect_cw(-5120i32, -5120i32, 5120i32, 5120i32)]
+
+    let r_union: Vec<IntShape> = overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .Union)
+    let r_inter: Vec<IntShape> = overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .Intersect)
+    let r_diff: Vec<IntShape> = overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .Difference)
+    let r_idiff: Vec<IntShape> = overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .InverseDifference)
+    let r_xor: Vec<IntShape> = overlay_contours(subj.view_of(), clip.view_of(), .EvenOdd, .Xor)
+
+    assert r_union.len() == 1u64 && r_union[0u64].len() == 1u64
+    assert r_inter.len() == 1u64 && r_inter[0u64].len() == 1u64
+    assert r_diff.len() == 1u64 && r_diff[0u64].len() == 2u64
+    assert r_idiff.len() == 0u64
+    assert r_xor.len() == 1u64 && r_xor[0u64].len() == 2u64
+
+    // Outer CCW (+), hole CW (-) by default.
+    assert contour_area2(r_diff[0u64].contours[0u64].points.view_of()) > 0i64
+    assert contour_area2(r_diff[0u64].contours[1u64].points.view_of()) < 0i64
+    assert shapes_area2(r_diff.view_of()) == 2i64 * (20480i64 * 20480i64 - 10240i64 * 10240i64)
+}
+
+test "upstream_core_overlay_cases" {
+    // Adjacent touching squares merge into one 10x10 square (area2 = 200).
+    let adj: Vec<IntContour> = [rect_ccw(0i32, 0i32, 5i32, 10i32), rect_ccw(5i32, 0i32, 10i32, 10i32)]
+    let ov1: Overlay = Overlay.from_subj(adj.view_of())
+    let r1: Vec<IntShape> = ov1.overlay(.Subject, .EvenOdd)
+    assert r1.len() == 1u64 && r1[0u64].len() == 1u64 && r1[0u64].contours[0u64].len() == 4u64
+    assert shapes_area2(r1.view_of()) == 200i64
+
+    // Outer 4x4 + inner 2x2 hole (area2 = 32 - 8 = 24).
+    let holed: Vec<IntContour> = [rect_cw(1i32, 1i32, 3i32, 3i32), rect_ccw(0i32, 0i32, 4i32, 4i32)]
+    let ov2: Overlay = Overlay.from_subj(holed.view_of())
+    let r2: Vec<IntShape> = ov2.overlay(.Subject, .EvenOdd)
+    assert r2.len() == 1u64 && r2[0u64].len() == 2u64
+    assert contour_area2(r2[0u64].contours[0u64].points.view_of()) == 32i64
+    assert contour_area2(r2[0u64].contours[1u64].points.view_of()) == -8i64
+
+    // Upstream test_4: 3 overlapping rectangles -> area = 17 (area2 = 34).
+    let t4: Vec<IntContour> = [
+        rect_ccw(5i32, 5i32, 6i32, 7i32),
+        rect_ccw(3i32, 1i32, 6i32, 6i32),
+        rect_ccw(6i32, 6i32, 7i32, 7i32),
+    ]
+    let ov4: Overlay = Overlay.from_subj(t4.view_of())
+    let r4: Vec<IntShape> = ov4.overlay(.Subject, .NonZero)
+    assert r4.len() == 1u64 && r4[0u64].len() == 1u64
+    assert shapes_area2(r4.view_of()) == 34i64
+
+    // Upstream test_6: 4 overlapping rectangles -> area = 27 (area2 = 54).
+    let t6: Vec<IntContour> = [
+        rect_ccw(6i32, 0i32, 7i32, 6i32),
+        rect_ccw(3i32, 2i32, 6i32, 4i32),
+        rect_ccw(0i32, 0i32, 6i32, 3i32),
+        rect_ccw(1i32, 0i32, 3i32, 2i32),
+    ]
+    let ov6: Overlay = Overlay.from_subj(t6.view_of())
+    let r6: Vec<IntShape> = ov6.overlay(.Subject, .NonZero)
+    assert r6.len() == 1u64 && r6[0u64].len() == 1u64
+    assert shapes_area2(r6.view_of()) == 54i64
+}
+
+test "upstream_fill_rule_tests_all_16_cases" {
+    // 1) Both CW
+    let both_cw: Vec<IntContour> = [square_centered(10i32, true), square_centered(5i32, true)]
+    let eo1: Vec<IntShape> = simplify_contours(both_cw.view_of(), .EvenOdd)
+    let nz1: Vec<IntShape> = simplify_contours(both_cw.view_of(), .NonZero)
+    let ps1: Vec<IntShape> = simplify_contours(both_cw.view_of(), .Positive)
+    let ng1: Vec<IntShape> = simplify_contours(both_cw.view_of(), .Negative)
+    assert eo1.len() == 1u64 && eo1[0u64].len() == 2u64
+    assert nz1.len() == 1u64 && nz1[0u64].len() == 1u64
+    assert ps1.len() == 0u64
+    assert ng1.len() == 1u64 && ng1[0u64].len() == 1u64
+
+    // 2) Both CCW
+    let both_ccw: Vec<IntContour> = [square_centered(10i32, false), square_centered(5i32, false)]
+    let eo2: Vec<IntShape> = simplify_contours(both_ccw.view_of(), .EvenOdd)
+    let nz2: Vec<IntShape> = simplify_contours(both_ccw.view_of(), .NonZero)
+    let ps2: Vec<IntShape> = simplify_contours(both_ccw.view_of(), .Positive)
+    let ng2: Vec<IntShape> = simplify_contours(both_ccw.view_of(), .Negative)
+    assert eo2.len() == 1u64 && eo2[0u64].len() == 2u64
+    assert nz2.len() == 1u64 && nz2[0u64].len() == 1u64
+    assert ps2.len() == 1u64 && ps2[0u64].len() == 1u64
+    assert ng2.len() == 0u64
+
+    // 3) Outer CW, inner CCW
+    let cw_ccw: Vec<IntContour> = [square_centered(10i32, true), square_centered(5i32, false)]
+    assert simplify_contours(cw_ccw.view_of(), .EvenOdd)[0u64].len() == 2u64
+    assert simplify_contours(cw_ccw.view_of(), .NonZero)[0u64].len() == 2u64
+    assert simplify_contours(cw_ccw.view_of(), .Negative)[0u64].len() == 2u64
+    assert simplify_contours(cw_ccw.view_of(), .Positive).len() == 0u64
+
+    // 4) Outer CCW, inner CW
+    let ccw_cw: Vec<IntContour> = [square_centered(10i32, false), square_centered(5i32, true)]
+    assert simplify_contours(ccw_cw.view_of(), .EvenOdd)[0u64].len() == 2u64
+    assert simplify_contours(ccw_cw.view_of(), .NonZero)[0u64].len() == 2u64
+    assert simplify_contours(ccw_cw.view_of(), .Positive)[0u64].len() == 2u64
+    assert simplify_contours(ccw_cw.view_of(), .Negative).len() == 0u64
+}
+
+test "upstream_direction_and_empty_tests" {
+    let ring: Vec<IntShape> = [IntShape.from_contours([
+        IntContour.from_slice([IntPoint.new(-10i32, 0i32), IntPoint.new(0i32, -10i32), IntPoint.new(10i32, 0i32), IntPoint.new(0i32, 10i32)]),
+        IntContour.from_slice([IntPoint.new(-5i32, 0i32), IntPoint.new(0i32, 5i32), IntPoint.new(5i32, 0i32), IntPoint.new(0i32, -5i32)]),
+    ])]
+    let r_ccw: Vec<IntShape> = simplify(ring.view_of(), .NonZero)
+    assert r_ccw.len() == 1u64 && r_ccw[0u64].len() == 2u64
+    assert contour_area2(r_ccw[0u64].contours[0u64].points.view_of()) > 0i64
+    assert contour_area2(r_ccw[0u64].contours[1u64].points.view_of()) < 0i64
+
+    let opts_cw: IntOverlayOptions = IntOverlayOptions {
+        preserve_input_collinear: false,
+        output_direction: .Clockwise,
+        preserve_output_collinear: false,
+        min_output_area: 0u64,
+    }
+    let r_cw: Vec<IntShape> = simplify_with_options(ring.view_of(), .NonZero, opts_cw)
+    assert r_cw.len() == 1u64 && r_cw[0u64].len() == 2u64
+    assert contour_area2(r_cw[0u64].contours[0u64].points.view_of()) < 0i64
+    assert contour_area2(r_cw[0u64].contours[1u64].points.view_of()) > 0i64
+
+    // Empty / degenerate contours.
+    assert simplify_contour([], .NonZero).len() == 0u64
+    assert simplify_contour([IntPoint.new(0i32, 0i32)], .NonZero).len() == 0u64
+    assert simplify_contour([IntPoint.new(0i32, 0i32), IntPoint.new(5i32, 0i32)], .NonZero).len() == 0u64
+    assert simplify_contour([IntPoint.new(0i32, 0i32), IntPoint.new(5i32, 0i32), IntPoint.new(10i32, 0i32)], .NonZero).len() == 0u64
+}
+
+test "upstream_simplify_bowtie_and_ring_of_8" {
+    // Bow-tie self-intersection splits cleanly into 2 triangles (total area = 50, area2 = 100).
+    let bowtie: [IntPoint; 4] = [
+        IntPoint.new(0i32, 0i32),
+        IntPoint.new(10i32, 10i32),
+        IntPoint.new(10i32, 0i32),
+        IntPoint.new(0i32, 10i32),
+    ]
+    let res: Vec<IntShape> = simplify_contour(bowtie, .NonZero)
+    assert res.len() == 2u64
+    assert shapes_area2(res.view_of()) == 100i64
+
+    // Figure-8 sharing vertex (0,0) with no edge crossing.
+    let fig8: [IntPoint; 6] = [
+        IntPoint.new(-2i32, -1i32),
+        IntPoint.new(0i32, 0i32),
+        IntPoint.new(2i32, 1i32),
+        IntPoint.new(2i32, -1i32),
+        IntPoint.new(0i32, 0i32),
+        IntPoint.new(-2i32, 1i32),
+    ]
+    let r8: Vec<IntShape> = simplify_contour(fig8, .NonZero)
+    assert r8.len() == 2u64
+    assert shapes_area2(r8.view_of()) == 8i64
+
+    // 8 surrounding squares form a single shape with 1 central hole.
+    let ring8: Vec<IntContour> = [
+        rect_cw(-15i32, -15i32, -5i32, -5i32),
+        rect_cw(-15i32, -5i32, -5i32, 5i32),
+        rect_cw(-15i32, 5i32, -5i32, 15i32),
+        rect_cw(-5i32, -15i32, 5i32, -5i32),
+        rect_cw(-5i32, 5i32, 5i32, 15i32),
+        rect_cw(5i32, -15i32, 15i32, -5i32),
+        rect_cw(5i32, -5i32, 15i32, 5i32),
+        rect_cw(5i32, 5i32, 15i32, 15i32),
+    ]
+    let r_ring: Vec<IntShape> = simplify_contours(ring8.view_of(), .NonZero)
+    assert r_ring.len() == 1u64
+    assert r_ring[0u64].len() == 2u64
+    assert shapes_area2(r_ring.view_of()) == 1600i64
+}
+
+test "concentric_rings_islands_and_large_grid_sweep" {
+    // 4 concentric squares under EvenOdd -> 2 annular shapes, each with 1 hole!
+    let rings: Vec<IntContour> = [
+        square_centered(40i32, false),
+        square_centered(30i32, false),
+        square_centered(20i32, false),
+        square_centered(10i32, false),
+    ]
+    let r: Vec<IntShape> = simplify_contours(rings.view_of(), .EvenOdd)
+    assert r.len() == 2u64
+    assert total_holes(r.view_of()) == 2u64
+    assert shapes_area2(r.view_of()) == 2i64 * ((80i64 * 80i64 - 60i64 * 60i64) + (40i64 * 40i64 - 20i64 * 20i64))
+
+    // Large overlapping 8x8 horizontal & vertical bars (>128 segments -> exercises bucket split + SweepTree!).
+    let subj_bars: Vec<IntContour> = Vec.new<IntContour>()
+    let clip_bars: Vec<IntContour> = Vec.new<IntContour>()
+    for k in 0u64..18u64 {
+        let p: i32 = k.to_i32() * 20i32
+        subj_bars.push(rect_ccw(0i32, p, 360i32, p + 10i32))
+        clip_bars.push(rect_ccw(p, 0i32, p + 10i32, 360i32))
+    }
+    let u: Vec<IntShape> = overlay_contours(subj_bars.view_of(), clip_bars.view_of(), .NonZero, .Union)
+    let inter: Vec<IntShape> = overlay_contours(subj_bars.view_of(), clip_bars.view_of(), .NonZero, .Intersect)
+    let diff: Vec<IntShape> = overlay_contours(subj_bars.view_of(), clip_bars.view_of(), .NonZero, .Difference)
+    let xr: Vec<IntShape> = overlay_contours(subj_bars.view_of(), clip_bars.view_of(), .NonZero, .Xor)
+
+    // 18x18 = 324 intersection squares of 10x10 each!
+    assert inter.len() == 324u64
+    assert shapes_area2(inter.view_of()) == 2i64 * 32400i64
+    // Union: 1 outer contour with 17x17 = 289 square holes!
+    assert u.len() == 1u64
+    assert u[0u64].holes_len() == 289u64
+    let a_s: i64 = 2i64 * 18i64 * 3600i64
+    let a_c: i64 = 2i64 * 18i64 * 3600i64
+    assert shapes_area2(u.view_of()) + shapes_area2(inter.view_of()) == a_s + a_c
+    assert shapes_area2(xr.view_of()) == shapes_area2(diff.view_of()) * 2i64
+}
+
+test "float_overlay_doc_example_and_large_offset" {
+    // Ported from `src/lib.rs` doc example: O-shape union horizontal bar!
+    let fo: FloatOverlay = FloatOverlay.new()
+    fo.add_contour([
+        FloatPoint.new(1.0, 0.0), FloatPoint.new(4.0, 0.0),
+        FloatPoint.new(4.0, 5.0), FloatPoint.new(1.0, 5.0),
+    ], .Subject)
+    fo.add_contour([
+        FloatPoint.new(2.0, 1.0), FloatPoint.new(2.0, 4.0),
+        FloatPoint.new(3.0, 4.0), FloatPoint.new(3.0, 1.0),
+    ], .Subject)
+    fo.add_contour([
+        FloatPoint.new(0.0, 2.0), FloatPoint.new(5.0, 2.0),
+        FloatPoint.new(5.0, 3.0), FloatPoint.new(0.0, 3.0),
+    ], .Clip)
+
+    let res: Vec<FloatShape> = fo.overlay(.Union, .EvenOdd)
+    assert res.len() == 1u64
+    assert res[0u64].contours.len() == 3u64
+    assert res[0u64].contours[0u64].points.len() == 12u64
+    assert res[0u64].contours[1u64].points.len() == 4u64
+    assert res[0u64].contours[2u64].points.len() == 4u64
+
+    // Far-from-origin GIS-style coordinates round-trip accurately.
+    let base: f64 = 1_000_000.0
+    let fo2: FloatOverlay = FloatOverlay.new()
+    fo2.add_contour([
+        FloatPoint.new(base, base), FloatPoint.new(base + 2.0, base),
+        FloatPoint.new(base + 2.0, base + 2.0), FloatPoint.new(base, base + 2.0),
+    ], .Subject)
+    fo2.add_contour([
+        FloatPoint.new(base + 1.0, base), FloatPoint.new(base + 3.0, base),
+        FloatPoint.new(base + 3.0, base + 2.0), FloatPoint.new(base + 1.0, base + 2.0),
+    ], .Clip)
+    let inter2: Vec<FloatShape> = fo2.overlay(.Intersect, .NonZero)
+    assert inter2.len() == 1u64
+    assert inter2[0u64].contours[0u64].points.len() == 4u64
+}
