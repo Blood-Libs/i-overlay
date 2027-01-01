@@ -1,0 +1,24 @@
+# i-overlay (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) exact 128-bit 2D polygon boolean operations (union, intersect, difference, xor, simplify), all 4 fill rules, reusable OverlayGraph & FloatOverlay with i_overlay 9.5.0 parity
+
+- Version: v0.1.0
+- Package name: i_overlay
+- Install: `blood pkg add github:Blood-Libs/i-overlay@v0.1.0 --name i_overlay`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Geospatial & Geometry
+- Repository: https://github.com/Blood-Libs/i-overlay
+- Docs: https://blood-libs.github.io/i-overlay/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Modules (9 source files, 3852 LOC, 45 pub fn)
+- `bind.blood` (187 LOC, 1 pub fn, 0 pub types)
+- `extract.blood` (454 LOC, 2 pub fn, 3 pub types)
+- `fill.blood` (166 LOC, 4 pub fn, 0 pub types)
+- `geom.blood` (387 LOC, 19 pub fn, 3 pub types)
+- `overlay.blood` (358 LOC, 7 pub fn, 3 pub types)
+- `split.blood` (409 LOC, 3 pub fn, 0 pub types)
+- `sweep_tree.blood` (379 LOC, 0 pub fn, 2 pub types)
+- `types.blood` (350 LOC, 0 pub fn, 27 pub types)
+- `wide128.blood` (270 LOC, 9 pub fn, 5 pub types)
