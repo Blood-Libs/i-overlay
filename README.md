@@ -1,5 +1,14 @@
 # i_overlay
 
+<!-- blood-libs:header:start -->
+<p align="left">[![CI](https://github.com/Blood-Libs/i-overlay/actions/workflows/ci.yml/badge.svg)](https://github.com/Blood-Libs/i-overlay/actions/workflows/ci.yml) ![Blood v0.0.26](https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg) ![caps: []](https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg) ![0 unsafe](https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg) ![wasm32 0 imports](https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg) ![MIT](https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg)</p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/i-overlay@v0.1.0 --name i_overlay`
+> **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Geospatial, Geometry & 3D
+
+> CI-verified on BIR VM + native LLVM x86_64. Benchmark vs Rust `1.101` queued for suite `v0.34.0`.
+<!-- blood-libs:header:end -->
+
 Pure **Blood `v0.0.26`** port of [`i_overlay 9.5.0`](https://github.com/iShape-Rust/iOverlay) — exact 2D polygon boolean operations (`Union`, `Intersect`, `Difference`, `InverseDifference`, `Xor`, `Subject`, `Clip`), self-intersection simplification, and floating-point coordinate scaling.
 
 - **100% pure Blood:** `caps: []`, `0 unsafe`, `0 extern service`, zero external dependencies (`std` only)
